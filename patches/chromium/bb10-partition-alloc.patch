@@ -1,0 +1,60 @@
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+@@ -8,7 +8,6 @@
+ #include <fcntl.h>
+ #include <stddef.h>
+ #include <stdint.h>
+-#include <sys/syscall.h>
+ #include <unistd.h>
+ #include <sstream>
+ 
+@@ -18,6 +17,10 @@
+ #include "base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/no_destructor.h"
+ #include "base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/posix/eintr_wrapper.h"
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#include <sys/syscall.h>
++#endif
+ 
+ #if BUILDFLAG(IS_MAC)
+ // TODO(crbug.com/995996): Waiting for this header to appear in the iOS SDK.
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/debug/stack_trace_posix.cc b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/debug/stack_trace_posix.cc
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/debug/stack_trace_posix.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/debug/stack_trace_posix.cc
+@@ -12,7 +12,7 @@
+ #include <string.h>
+ #include <unistd.h>
+ 
+-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_APPLE)
++#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_QNX)
+ #include <link.h>  // For ElfW() macro.
+ #endif
+ 
+@@ -25,7 +25,7 @@
+ 
+ namespace {
+ 
+-#if !BUILDFLAG(IS_APPLE)
++#if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_QNX)
+ 
+ constexpr size_t kBufferSize = 4096u;
+ 
+@@ -357,7 +357,15 @@
+   }
+   close(fd);
+ }
+-#endif  // !BUILDFLAG(IS_APPLE)
++#elif BUILDFLAG(IS_QNX)
++void PrintStackTraceInternal(const void** trace, size_t count) {
++  // QNX does not expose /proc/self/maps. Report raw addresses without
++  // calling into the dynamic loader from a signal handler.
++  for (size_t i = 0; i < count; ++i) {
++    OutputStackTrace(i, reinterpret_cast<uintptr_t>(trace[i]), 0u, "???", 0u);
++  }
++}
++#endif  // !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_QNX)
+ 
+ #if BUILDFLAG(IS_APPLE)
+ // Since /proc/self/maps is not available, use dladdr() to obtain module

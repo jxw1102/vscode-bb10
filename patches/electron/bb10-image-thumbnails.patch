@@ -1,0 +1,85 @@
+diff --git a/shell/common/api/electron_api_native_image.cc b/shell/common/api/electron_api_native_image.cc
+index a2994e1..f8ecbb9 100644
+--- a/shell/common/api/electron_api_native_image.cc
++++ b/shell/common/api/electron_api_native_image.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "shell/common/api/electron_api_native_image.h"
+ 
++#include <limits>
+ #include <memory>
+ #include <string>
+ #include <utility>
+@@ -46,6 +47,14 @@
+ #include "ui/gfx/image/image_skia_operations.h"
+ #include "ui/gfx/image/image_util.h"
+ 
++#if BUILDFLAG(IS_QNX)
++#include "base/functional/bind.h"
++#include "base/task/thread_pool.h"
++#include "shell/common/gin_converters/image_converter.h"
++#include "shell/common/gin_helper/promise.h"
++#include "skia/ext/image_operations.h"
++#endif
++
+ #if BUILDFLAG(IS_WIN)
+ #include "base/win/scoped_gdi_object.h"
+ #include "shell/common/asar/archive.h"
+@@ -494,6 +503,57 @@ gin::Handle<NativeImage> NativeImage::CreateFromPath(
+   return handle;
+ }
+ 
++#if BUILDFLAG(IS_QNX)
++// static
++v8::Local<v8::Promise> NativeImage::CreateThumbnailFromPath(
++    v8::Isolate* isolate,
++    const base::FilePath& path,
++    const gfx::Size& size) {
++  gin_helper::Promise<gfx::Image> promise(isolate);
++  const auto handle = promise.GetHandle();
++  if (size.IsEmpty()) {
++    promise.RejectWithErrorMessage("size must not be empty");
++    return handle;
++  }
++  if (SkImageInfo::MakeN32Premul(size.width(), size.height())
++          .computeMinByteSize() > std::numeric_limits<int>::max()) {
++    promise.RejectWithErrorMessage("thumbnail size is too large");
++    return handle;
++  }
++
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock()},
++      base::BindOnce(
++          [](base::FilePath image_path, gfx::Size thumbnail_size) {
++            gfx::ImageSkia source;
++            if (!electron::util::PopulateImageSkiaRepsFromPath(
++                    &source, NormalizePath(image_path)) ||
++                source.isNull()) {
++              return SkBitmap();
++            }
++            SkBitmap thumbnail = skia::ImageOperations::Resize(
++                source.GetRepresentation(1.0f).GetBitmap(),
++                skia::ImageOperations::RESIZE_BEST, thumbnail_size.width(),
++                thumbnail_size.height());
++            if (!thumbnail.drawsNothing())
++              thumbnail.setImmutable();
++            return thumbnail;
++          },
++          path, size),
++      base::BindOnce(
++          [](gin_helper::Promise<gfx::Image> completion, SkBitmap thumbnail) {
++            if (thumbnail.drawsNothing()) {
++              completion.RejectWithErrorMessage(
++                  "Could not read the file as a PNG or JPEG thumbnail");
++              return;
++            }
++            completion.Resolve(gfx::Image::CreateFrom1xBitmap(thumbnail));
++          },
++          std::move(promise)));
++  return handle;
++}
++#endif  // BUILDFLAG(IS_QNX)
++
+ // static
+ gin::Handle<NativeImage> NativeImage::CreateFromBitmap(
+     gin_helper::ErrorThrower thrower,

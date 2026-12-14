@@ -1,0 +1,78 @@
+--- a/lib/internal/inspector_async_hook.js
++++ b/lib/internal/inspector_async_hook.js
+@@ -4,13 +4,55 @@
+ let config;
+ 
+ const {
++  SafeMap,
+   SafeSet,
+ } = primordials;
++
++// GetAsyncTask shifts the id left by one for V8's aligned task key.
++// Give each live non-promise resource a unique 31-bit key on ARMv7.
++// V8 tracks promises itself. Ignore resources created before attachment.
++let taskKeys;
++let liveKeys;
++function createQnxHook(inspector, createHook) {
++  taskKeys = new SafeMap();
++  liveKeys = new SafeSet();
++  let next = 0;
++  return createHook({
++    init(asyncId, type) {
++      if (type === 'PROMISE') return;
++      do {
++        next = next === 0x7fffffff ? 1 : next + 1;
++      } while (liveKeys.has(next));
++      liveKeys.add(next);
++      taskKeys.set(asyncId, next);
++      inspector.asyncTaskScheduled(type, next, true);
++    },
++    before(asyncId) {
++      const key = taskKeys.get(asyncId);
++      if (key !== undefined) inspector.asyncTaskStarted(key);
++    },
++    after(asyncId) {
++      const key = taskKeys.get(asyncId);
++      if (key !== undefined) inspector.asyncTaskFinished(key);
++    },
++    destroy(asyncId) {
++      const key = taskKeys.get(asyncId);
++      if (key === undefined) return;
++      inspector.asyncTaskCanceled(key);
++      taskKeys.delete(asyncId);
++      liveKeys.delete(key);
++    },
++  });
++}
+ 
+ function lazyHookCreation() {
+   const inspector = internalBinding('inspector');
+   const { createHook } = require('async_hooks');
+   config = internalBinding('config');
++  if (config.bits === 32 && process.platform === 'qnx') {
++    hook = createQnxHook(inspector, createHook);
++    return;
++  }
+ 
+   hook = createHook({
+     init(asyncId, type, triggerAsyncId, resource) {
+@@ -49,7 +91,7 @@
+ 
+ function enable() {
+   if (hook === undefined) lazyHookCreation();
+-  if (config.bits < 64) {
++  if (config.bits < 64 && !taskKeys) {
+     // V8 Inspector stores task ids as (void*) pointers.
+     // async_hooks store ids as 64bit numbers.
+     // As a result, we cannot reliably translate async_hook ids to V8 async_task
+@@ -68,6 +110,10 @@
+ function disable() {
+   if (hook === undefined) lazyHookCreation();
+   hook.disable();
++  if (taskKeys) {
++    taskKeys.clear();
++    liveKeys.clear();
++  }
+ }
+ 
+ module.exports = {

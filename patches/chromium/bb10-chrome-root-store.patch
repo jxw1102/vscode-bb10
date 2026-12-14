@@ -1,0 +1,30 @@
+diff --git a/net/features.gni b/net/features.gni
+--- a/net/features.gni
++++ b/net/features.gni
+@@ -53,7 +53,7 @@
+ 
+   # Platforms for which certificate verification can only be performed using
+   # the builtin cert verifier with the Chrome Root Store.
+-  chrome_root_store_only = is_win || is_mac || is_linux || is_chromeos
++  chrome_root_store_only = is_win || is_mac || is_linux || is_chromeos || is_qnx
+ }
+ 
+ assert(!chrome_root_store_optional || !chrome_root_store_only,
+diff --git a/net/cert/internal/system_trust_store.cc b/net/cert/internal/system_trust_store.cc
+--- a/net/cert/internal/system_trust_store.cc
++++ b/net/cert/internal/system_trust_store.cc
+@@ -308,6 +308,14 @@
+ void InitializeTrustStoreAndroid() {}
+ 
+ #endif  // CHROME_ROOT_STORE_SUPPORTED
++
++#elif BUILDFLAG(IS_QNX) && BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
++
++std::unique_ptr<SystemTrustStore> CreateSslSystemTrustStoreChromeRoot(
++    std::unique_ptr<TrustStoreChrome> chrome_root) {
++  return std::make_unique<SystemTrustStoreChrome>(
++      std::move(chrome_root), std::make_unique<TrustStoreInMemory>());
++}
+ 
+ #elif defined(__QNX__) || defined(__QNXNTO__)
+ 

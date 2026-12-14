@@ -1,0 +1,137 @@
+diff --git a/binding.gyp b/binding.gyp
+index f21c7df..f49b989 100644
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -81,7 +81,7 @@
+             # http://www.gnu.org/software/gnulib/manual/html_node/forkpty.html
+             #   One some systems (at least including Cygwin, Interix,
+             #   OSF/1 4 and 5, and Mac OS X) linking with -lutil is not required.
+-            ['OS=="mac" or OS=="solaris"', {
++            ['OS=="mac" or OS=="solaris" or OS=="qnx"', {
+               'libraries!': [
+                 '-lutil'
+               ]
+diff --git a/src/unix/pty.cc b/src/unix/pty.cc
+--- a/src/unix/pty.cc
++++ b/src/unix/pty.cc
+@@ -41,6 +41,8 @@
+ #include <util.h>
+ #elif defined(__FreeBSD__)
+ #include <libutil.h>
++#elif defined(__QNXNTO__)
++#include "bb10-pty.h"
+ #endif
+ 
+ /* Some platforms name VWERASE and VDISCARD differently */
+@@ -121,9 +123,24 @@
+       });
+   *th = std::thread([tsfn = std::move(tsfn), pid] {
+     auto callback = [](Napi::Env env, Napi::Function cb, ExitEvent *exit_event) {
++#if defined(__QNXNTO__)
++      // A child can exit while Electron is freeing the terminal environment.
++      // Avoid throwing a C++ Napi::Error through the thread-safe callback
++      // when Node has already disabled JavaScript during shutdown.
++      const ExitEvent status = *exit_event;
++      delete exit_event;
++      if (!env || cb.IsEmpty()) return;
++      napi_value receiver, args[2];
++      if (napi_get_undefined(env, &receiver) != napi_ok ||
++          napi_create_int32(env, status.exit_code, &args[0]) != napi_ok ||
++          napi_create_int32(env, status.signal_code, &args[1]) != napi_ok)
++        return;
++      napi_call_function(env, receiver, cb, 2, args, nullptr);
++#else
+       cb.Call({Napi::Number::New(env, exit_event->exit_code),
+                Napi::Number::New(env, exit_event->signal_code)});
+       delete exit_event;
++#endif
+     };
+ 
+     int ret;
+@@ -191,6 +208,7 @@
+     auto status = tsfn.BlockingCall(exit_event, callback); // In main thread
+     switch (status) {
+       case napi_closing:
++        delete exit_event;
+         break;
+ 
+       case napi_queue_full:
+@@ -383,6 +401,19 @@
+     argv[i + 1] = strdup(arg.c_str());
+   }
+ 
++#if defined(__QNXNTO__)
++  char pty_name[bb10_pty::kNameSize];
++  pid = bb10_pty::Spawn(&master, pty_name, term, &winp, cwd_.c_str(), uid, gid, argv, env);
++  if (pid == -1) {
++    throw Napi::Error::New(napiEnv, std::string("Start terminal process: ") + strerror(errno));
++  }
++  if (pty_nonblock(master) == -1) {
++    close(master);
++    kill(pid, SIGKILL);
++    while (waitpid(pid, nullptr, 0) == -1 && errno == EINTR) {}
++    throw Napi::Error::New(napiEnv, "Could not set master fd to nonblocking.");
++  }
++#else
+   sigset_t newmask, oldmask;
+   struct sigaction sig_action;
+   // temporarily block all signals
+@@ -442,12 +473,17 @@
+         throw Napi::Error::New(napiEnv, "Could not set master fd to nonblocking.");
+       }
+   }
++#endif  // defined(__QNXNTO__)
+ #endif
+ 
+   Napi::Object obj = Napi::Object::New(napiEnv);  
+   obj.Set("fd", Napi::Number::New(napiEnv, master));  
+   obj.Set("pid", Napi::Number::New(napiEnv, pid));  
+-  obj.Set("pty", Napi::String::New(napiEnv, ptsname(master)));  
++#if defined(__QNXNTO__)
++  obj.Set("pty", Napi::String::New(napiEnv, pty_name));
++#else
++  obj.Set("pty", Napi::String::New(napiEnv, ptsname(master)));
++#endif
+ 
+   // Set up process exit callback.
+   Napi::Function cb = info[10].As<Napi::Function>();
+@@ -474,7 +510,12 @@
+ 
+   // pty
+   int master, slave;
++#if defined(__QNXNTO__)
++  char pty_name[bb10_pty::kNameSize];
++  int ret = bb10_pty::Open(&master, &slave, pty_name, nullptr, &winp);
++#else
+   int ret = openpty(&master, &slave, nullptr, NULL, static_cast<winsize*>(&winp));
++#endif
+ 
+   if (ret == -1) {
+     throw Napi::Error::New(env, "openpty(3) failed.");
+@@ -491,7 +532,11 @@
+   Napi::Object obj = Napi::Object::New(env);  
+   obj.Set("master", Napi::Number::New(env, master));  
+   obj.Set("slave", Napi::Number::New(env, slave));  
+-  obj.Set("pty", Napi::String::New(env, ptsname(master)));  
++#if defined(__QNXNTO__)
++  obj.Set("pty", Napi::String::New(env, pty_name));
++#else
++  obj.Set("pty", Napi::String::New(env, ptsname(master)));
++#endif
+ 
+   return obj;
+ }
+@@ -670,6 +715,13 @@
+   return strdup(kp.kp_proc.p_comm);
+ }
+ 
++#elif defined(__QNXNTO__)
++
++static char *
++pty_getproc(int fd, char *) {
++  return bb10_pty::ForegroundProcess(fd);
++}
++
+ #else
+ 
+ static char *

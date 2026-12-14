@@ -1,0 +1,41 @@
+diff --git a/src/tracing/platform_posix.cc b/src/tracing/platform_posix.cc
+index e2e8e95..fac1e9d 100644
+--- a/src/tracing/platform_posix.cc
++++ b/src/tracing/platform_posix.cc
+@@ -19,7 +19,8 @@
+ #if PERFETTO_BUILDFLAG(PERFETTO_OS_LINUX) ||   \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID) || \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FUCHSIA) || \
+-    PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE)
++    PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE) || \
++    PERFETTO_BUILDFLAG(PERFETTO_OS_QNX)
+ 
+ #include "perfetto/ext/base/file_utils.h"
+ #include "perfetto/ext/base/thread_task_runner.h"
+@@ -29,6 +30,7 @@
+ 
+ #include <pthread.h>
+ #include <stdlib.h>
++#include <unistd.h>
+ 
+ namespace perfetto {
+ 
+@@ -115,6 +117,12 @@ std::string PlatformPosix::GetCurrentProcessName() {
+   std::string cmdline;
+   base::ReadFile("/proc/self/cmdline", &cmdline);
+   return cmdline.substr(0, cmdline.find('\0'));
++#elif PERFETTO_BUILDFLAG(PERFETTO_OS_QNX)
++  std::string path;
++  if (base::ReadFile("/proc/" + std::to_string(getpid()) + "/exefile", &path)) {
++    return path.substr(0, path.find_first_of("\r\n\0", 0, 3));
++  }
++  return "unknown_producer";
+ #elif PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE)
+   return std::string(getprogname());
+ #else
+@@ -131,4 +139,4 @@ Platform* Platform::GetDefaultPlatform() {
+ }
+ 
+ }  // namespace perfetto
+-#endif  // OS_LINUX || OS_ANDROID || OS_APPLE || OS_FUCHSIA
++#endif  // OS_LINUX || OS_ANDROID || OS_APPLE || OS_FUCHSIA || OS_QNX

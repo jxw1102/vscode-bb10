@@ -1,0 +1,101 @@
+--- a/std/src/os/nto/fs.rs
++++ b/std/src/os/nto/fs.rs
+@@ -65,23 +65,53 @@
+     fn st_size(&self) -> u64 {
+         self.as_inner().as_inner().st_size as u64
+     }
++    #[cfg(not(target_env = "bb10"))]
+     fn st_atime(&self) -> i64 {
+         self.as_inner().as_inner().st_atim.tv_sec as i64
+     }
++    #[cfg(target_env = "bb10")]
++    fn st_atime(&self) -> i64 {
++        self.as_inner().as_inner().st_atime.into()
++    }
++    #[cfg(not(target_env = "bb10"))]
+     fn st_atime_nsec(&self) -> i64 {
+         self.as_inner().as_inner().st_atim.tv_nsec as i64
+     }
++    #[cfg(target_env = "bb10")]
++    fn st_atime_nsec(&self) -> i64 {
++        0
++    }
++    #[cfg(not(target_env = "bb10"))]
+     fn st_mtime(&self) -> i64 {
+         self.as_inner().as_inner().st_mtim.tv_sec as i64
+     }
++    #[cfg(target_env = "bb10")]
++    fn st_mtime(&self) -> i64 {
++        self.as_inner().as_inner().st_mtime.into()
++    }
++    #[cfg(not(target_env = "bb10"))]
+     fn st_mtime_nsec(&self) -> i64 {
+         self.as_inner().as_inner().st_mtim.tv_nsec as i64
+     }
++    #[cfg(target_env = "bb10")]
++    fn st_mtime_nsec(&self) -> i64 {
++        0
++    }
++    #[cfg(not(target_env = "bb10"))]
+     fn st_ctime(&self) -> i64 {
+         self.as_inner().as_inner().st_ctim.tv_sec as i64
+     }
++    #[cfg(target_env = "bb10")]
++    fn st_ctime(&self) -> i64 {
++        self.as_inner().as_inner().st_ctime.into()
++    }
++    #[cfg(not(target_env = "bb10"))]
+     fn st_ctime_nsec(&self) -> i64 {
+         self.as_inner().as_inner().st_ctim.tv_nsec as i64
++    }
++    #[cfg(target_env = "bb10")]
++    fn st_ctime_nsec(&self) -> i64 {
++        0
+     }
+     fn st_blksize(&self) -> u64 {
+         self.as_inner().as_inner().st_blksize as u64
+--- a/std/src/sys/fs/unix.rs
++++ b/std/src/sys/fs/unix.rs
+@@ -736,7 +736,22 @@
+     }
+ }
+ 
+-#[cfg(any(target_os = "nto", target_os = "wasi"))]
++#[cfg(all(target_os = "nto", target_env = "bb10"))]
++impl FileAttr {
++    pub fn modified(&self) -> io::Result<SystemTime> {
++        SystemTime::new(self.stat.st_mtime.into(), 0)
++    }
++
++    pub fn accessed(&self) -> io::Result<SystemTime> {
++        SystemTime::new(self.stat.st_atime.into(), 0)
++    }
++
++    pub fn created(&self) -> io::Result<SystemTime> {
++        SystemTime::new(self.stat.st_ctime.into(), 0)
++    }
++}
++
++#[cfg(any(all(target_os = "nto", not(target_env = "bb10")), target_os = "wasi"))]
+ impl FileAttr {
+     pub fn modified(&self) -> io::Result<SystemTime> {
+         SystemTime::new(self.stat.st_mtim.tv_sec, self.stat.st_mtim.tv_nsec.into())
+--- a/std/src/sys/pal/unix/time.rs
++++ b/std/src/sys/pal/unix/time.rs
+@@ -16,11 +16,15 @@
+ 
+ // This additional constant is only used when calling
+ // `libc::pthread_cond_timedwait`.
+-#[cfg(target_os = "nto")]
++#[cfg(all(target_os = "nto", not(target_env = "bb10")))]
+ pub(in crate::sys) const TIMESPEC_MAX_CAPPED: libc::timespec = libc::timespec {
+     tv_sec: (u64::MAX / NSEC_PER_SEC) as i64,
+     tv_nsec: (u64::MAX % NSEC_PER_SEC) as i64,
+ };
++
++// Every BB10 time_t value fits in the kernel's 64-bit nanosecond counter.
++#[cfg(all(target_os = "nto", target_env = "bb10"))]
++pub(in crate::sys) const TIMESPEC_MAX_CAPPED: libc::timespec = TIMESPEC_MAX;
+ 
+ #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
+ pub(crate) struct Timespec {

@@ -1,0 +1,20 @@
+--- a/chromium_src/BUILD.gn
++++ b/chromium_src/BUILD.gn
+@@ -10,8 +10,17 @@
+ import("//printing/buildflags/buildflags.gni")
+ import("//third_party/widevine/cdm/widevine.gni")
+ 
++if (is_qnx) {
++  config("qnx_chrome_cxx20") {
++    cflags_cc = [ "-std=c++20" ]
++  }
++}
++
+ # Builds some of the chrome sources that Electron depends on.
+ static_library("chrome") {
++  if (is_qnx) {
++    configs += [ ":qnx_chrome_cxx20" ]
++  }
+   visibility = [ "//electron:electron_lib" ]
+   sources = [
+     "//chrome/browser/accessibility/accessibility_ui.cc",

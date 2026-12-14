@@ -1,0 +1,100 @@
+--- a/src/config/shlib.conf
++++ b/src/config/shlib.conf
+@@ -265,7 +265,7 @@
+ 	lib_unload_prevented=yes
+ 	;;
+ 
+-*-*-linux* | *-*-gnu* | *-*-k*bsd*-gnu)
++*-*-linux* | *-*-gnu* | *-*-k*bsd*-gnu | *-*-nto-qnx*)
+ 	PICFLAGS=-fPIC
+ 	SHLIBVEXT='.so.$(LIBMAJOR).$(LIBMINOR)'
+ 	SHLIBSEXT='.so.$(LIBMAJOR)'
+--- a/src/lib/crypto/builtin/aes/brg_endian.h
++++ b/src/lib/crypto/builtin/aes/brg_endian.h
+@@ -33,6 +33,8 @@
+ /* Include files where endian defines and byteswap functions may reside */
+ #if defined( __sun )
+ #  include <sys/isa_defs.h>
++#elif defined( __QNXNTO__ )
++#  include <sys/param.h>
+ #elif defined( __FreeBSD__ ) || defined( __OpenBSD__ ) || defined( __NetBSD__ )
+ #  include <sys/endian.h>
+ #elif defined( BSD ) && ( BSD >= 199103 ) || defined( __APPLE__ ) || \
+--- a/src/plugins/tls/k5tls/Makefile.in
++++ b/src/plugins/tls/k5tls/Makefile.in
+@@ -8,7 +8,7 @@
+ LIBMINOR=0
+ RELDIR=../plugins/tls/k5tls
+ SHLIB_EXPDEPS= $(KRB5_DEPLIB) $(SUPPORT_DEPLIB)
+-SHLIB_EXPLIBS= $(KRB5_LIB) $(SUPPORT_LIB) $(TLS_IMPL_LIBS)
++SHLIB_EXPLIBS= $(KRB5_LIB) $(SUPPORT_LIB) $(TLS_IMPL_LIBS) $(LIBS)
+ 
+ STLIBOBJS=openssl.o notls.o
+ 
+--- a/src/lib/krb5/krb/init_ctx.c
++++ b/src/lib/krb5/krb/init_ctx.c
+@@ -159,6 +159,7 @@
+     krb5_error_code retval;
+     int tmp;
+     char *plugin_dir = NULL, *timeout_str = NULL;
++    const char *plugin_default = DEFAULT_PLUGIN_BASE_DIR;
+ 
+     /* Verify some assumptions.  If the assumptions hold and the
+        compiler is optimizing, this should result in no code being
+@@ -269,9 +270,17 @@
+     get_integer(ctx, KRB5_CONF_KDC_TIMESYNC, DEFAULT_KDC_TIMESYNC, &tmp);
+     ctx->library_options = tmp ? KRB5_LIBOPT_SYNC_KDCTIME : 0;
+ 
++#ifdef __QNXNTO__
++    /* A BB10 application supplies its installed runtime path at launch. */
++    if (!(flags & KRB5_INIT_CONTEXT_SECURE)) {
++        const char *bundled_plugins = secure_getenv("KRB5_BB10_PLUGIN_BASE_DIR");
++        if (bundled_plugins != NULL && bundled_plugins[0] == '/')
++            plugin_default = bundled_plugins;
++    }
++#endif
+     retval = profile_get_string(ctx->profile, KRB5_CONF_LIBDEFAULTS,
+-                                KRB5_CONF_PLUGIN_BASE_DIR, 0,
+-                                DEFAULT_PLUGIN_BASE_DIR, &plugin_dir);
++                                KRB5_CONF_PLUGIN_BASE_DIR, 0, plugin_default,
++                                &plugin_dir);
+     if (!retval)
+         retval = k5_expand_path_tokens(ctx, plugin_dir, &ctx->plugin_base_dir);
+     if (retval) {
+--- a/src/clients/kinit/kinit.c
++++ b/src/clients/kinit/kinit.c
+@@ -692,7 +692,7 @@
+ 
+ 
+     if (opts->action == INIT_KT && opts->keytab_name != NULL) {
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__QNXNTO__)
+         if (strncmp(opts->keytab_name, "KDB:", 4) == 0) {
+             ret = kinit_kdb_init(&k5->ctx, k5->me->realm.data);
+             errctx = k5->ctx;
+@@ -831,7 +831,7 @@
+     }
+ 
+ cleanup:
+-#ifndef _WIN32
++#if !defined(_WIN32) && !defined(__QNXNTO__)
+     kinit_kdb_fini();
+ #endif
+     if (mcc != NULL)
+--- a/src/clients/kinit/Makefile.in
++++ b/src/clients/kinit/Makefile.in
+@@ -17,8 +17,12 @@
+ all-unix: kinit
+ ##WIN32##all-windows: $(KINIT)
+ 
+-kinit: kinit.o kinit_kdb.o $(KRB5_BASE_DEPLIBS) $(KADMSRV_DEPLIBS)
+-	$(CC_LINK) -o $@ kinit.o kinit_kdb.o $(KADMSRV_LIBS) $(KRB5_BASE_LIBS)
++kinit: kinit.o $(KINIT_KDB_OBJ) $(KRB5_BASE_DEPLIBS) $(KINIT_KDB_DEPS)
++	$(CC_LINK) -o $@ kinit.o $(KINIT_KDB_OBJ) $(KINIT_KDB_LIBS) $(KRB5_BASE_LIBS)
++
++KINIT_KDB_OBJ = kinit_kdb.o
++KINIT_KDB_DEPS = $(KADMSRV_DEPLIBS)
++KINIT_KDB_LIBS = $(KADMSRV_LIBS)
+ 
+ ##WIN32##$(KINIT): $(OUTPRE)kinit.obj $(SLIB) $(KLIB) $(CLIB) $(EXERES)
+ ##WIN32##	link $(EXE_LINKOPTS) -out:$@ $** advapi32.lib

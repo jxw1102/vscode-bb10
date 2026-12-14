@@ -1,0 +1,111 @@
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_window_manager.h b/ui/ozone/platform/qnx_screen/qnx_screen_window_manager.h
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_window_manager.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_window_manager.h
+@@ -4,8 +4,11 @@
+ #ifndef UI_OZONE_PLATFORM_QNX_SCREEN_QNX_SCREEN_WINDOW_MANAGER_H_
+ #define UI_OZONE_PLATFORM_QNX_SCREEN_QNX_SCREEN_WINDOW_MANAGER_H_
+ 
++#include <screen/screen.h>
++
+ #include <map>
+ 
++#include "base/auto_reset.h"
+ #include "ui/gfx/native_widget_types.h"
+ 
+ namespace ui {
+@@ -24,9 +27,15 @@
+   QnxScreenWindow* GetLastAddedWindow();
+   QnxScreenWindow* FindByGroup(const char* group);
+ 
++  base::AutoReset<screen_window_t> SetDispatchTarget(screen_window_t window) {
++    return base::AutoReset<screen_window_t>(&dispatch_target_, window);
++  }
++  screen_window_t dispatch_target() const { return dispatch_target_; }
++
+  private:
+   std::map<gfx::AcceleratedWidget, QnxScreenWindow*> windows_;
+   QnxScreenWindow* last_added_ = nullptr;
++  screen_window_t dispatch_target_ = nullptr;
+ };
+ 
+ QnxScreenWindowManager* GetQnxScreenWindowManager();
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -306,14 +306,41 @@
+   }
+ }
+ 
++namespace {
++
++screen_window_t ReadEventWindow(screen_event_t event) {
++  void* window = nullptr;
++  if (screen_get_event_property_pv(event, SCREEN_PROPERTY_WINDOW, &window) != 0)
++    return nullptr;
++  return static_cast<screen_window_t>(window);
++}
++
++}  // namespace
++
+ void QnxScreenEventSource::ProcessTouchEvent(screen_event_t ev, int type) {
+   base::MarkQnxProcessPumpActive();
+-  int pos[2] = {0, 0};
+-  screen_get_event_property_iv(ev, SCREEN_PROPERTY_POSITION, pos);
+-  int x = pos[0], y = pos[1];
+-  QnxScreenMapOutputToRender(pos[0], pos[1], &x, &y);
+-  QNX_TRACE_FMT("QNX:Touch: type=%d pos=(%d,%d)->(%d,%d)\n", type, pos[0],
+-                pos[1], x, y);
++  const screen_window_t window = ReadEventWindow(ev);
++  int position[2] = {};
++  int x = 0;
++  int y = 0;
++  if (window &&
++      screen_get_event_property_iv(ev, SCREEN_PROPERTY_SOURCE_POSITION,
++                                    position) == 0) {
++    x = position[0];
++    y = position[1];
++  } else {
++    if (screen_get_event_property_iv(ev, SCREEN_PROPERTY_POSITION, position) !=
++        0) {
++      return;
++    }
++    int origin[2] = {};
++    if (window) {
++      screen_get_window_property_iv(window, SCREEN_PROPERTY_POSITION, origin);
++    }
++    QnxScreenMapOutputToRender(position[0] - origin[0], position[1] - origin[1],
++                               &x, &y);
++  }
++  QNX_TRACE_FMT("QNX:Touch: type=%d window pos=(%d,%d)\n", type, x, y);
+ 
+   auto touch_cb = GetQnxScreenTouchCallback();
+   if (touch_cb) {
+@@ -336,6 +363,7 @@
+   screen_get_event_property_iv(ev, SCREEN_PROPERTY_TOUCH_ID, &tid);
+   PointerDetails details(EventPointerType::kTouch, tid, 1.0f, 1.0f, 0.0f);
+   TouchEvent touch(et, gfx::Point(x, y), base::TimeTicks::Now(), details);
++  auto target = window_manager_->SetDispatchTarget(window);
+   DispatchEvent(&touch);
+ }
+ 
+@@ -634,6 +662,7 @@
+   EventType et = down ? ET_KEY_PRESSED : ET_KEY_RELEASED;
+   KeyEvent key(et, m.key_code, m.dom_code, flags, m.dom_key,
+                base::TimeTicks::Now());
++  auto target = window_manager_->SetDispatchTarget(ReadEventWindow(ev));
+   DispatchEvent(&key);
+ }
+ 
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_window.cc b/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
+@@ -436,7 +436,8 @@
+ void QnxScreenWindow::SizeConstraintsChanged() {}
+ 
+ bool QnxScreenWindow::CanDispatchEvent(const PlatformEvent& event) {
+-  return visible_;
++  const screen_window_t target = manager_->dispatch_target();
++  return visible_ && window_ && (!target || target == window_);
+ }
+ 
+ uint32_t QnxScreenWindow::DispatchEvent(const PlatformEvent& event) {

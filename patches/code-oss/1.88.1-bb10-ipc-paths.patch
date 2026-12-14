@@ -1,0 +1,49 @@
+diff --git a/src/vs/base/parts/ipc/node/ipc.net.ts b/src/vs/base/parts/ipc/node/ipc.net.ts
+index c155468..cbb2c45 100644
+--- a/src/vs/base/parts/ipc/node/ipc.net.ts
++++ b/src/vs/base/parts/ipc/node/ipc.net.ts
+@@ -3,7 +3,7 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
+-import { createHash } from 'crypto';
++import { createHash, randomBytes } from 'crypto';
+ import { Server as NetServer, Socket, createServer, createConnection } from 'net';
+ import { tmpdir } from 'os';
+ import { createDeflateRaw, ZlibOptions, InflateRaw, DeflateRaw, createInflateRaw } from 'zlib';
+@@ -766,7 +766,23 @@ const safeIpcPathLengths: { [platform: number]: number } = {
+ 	[Platform.QNX]: 103
+ };
+ 
++function createQnxIPCHandle(name: string): string {
++	// The application launcher puts TMPDIR inside the private BB10 app data directory.
++	const temporary = join(tmpdir(), name);
++	const preferred = XDG_RUNTIME_DIR && !process.env['VSCODE_PORTABLE'] ? join(XDG_RUNTIME_DIR, name) : temporary;
++	const limit = safeIpcPathLengths[Platform.QNX];
++	const result = Buffer.byteLength(preferred) <= limit ? preferred : temporary;
++	if (Buffer.byteLength(result) > limit) {
++		throw new Error(`The BB10 IPC socket path exceeds ${limit} bytes.`);
++	}
++	return result;
++}
++
+ export function createRandomIPCHandle(): string {
++	if (platform === Platform.QNX) {
++		return createQnxIPCHandle(`r-${randomBytes(8).toString('base64url')}`);
++	}
++
+ 	const randomSuffix = generateUuid();
+ 
+ 	// Windows: use named pipe
+@@ -786,6 +802,11 @@ export function createRandomIPCHandle(): string {
+ }
+ 
+ export function createStaticIPCHandle(directoryPath: string, type: string, version: string): string {
++	if (platform === Platform.QNX) {
++		const scope = createHash('sha256').update(JSON.stringify([directoryPath, type, version])).digest('base64url');
++		return createQnxIPCHandle(`s-${scope.slice(0, 11)}`);
++	}
++
+ 	const scope = createHash('sha256').update(directoryPath).digest('hex');
+ 	const scopeForSocket = scope.substr(0, 8);
+ 

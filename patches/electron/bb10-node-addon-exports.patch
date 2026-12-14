@@ -1,0 +1,13 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -1306,6 +1306,9 @@
+       ldflags = []
+       if (is_linux) {
+         ldflags += [ "-pie" ]
++      } else {
++        # Match Linux's executable exports for Node.js native addons.
++        ldflags += [ "-rdynamic" ]
+       }
+       ldflags += [
+         # Required for exporting all symbols of libuv.

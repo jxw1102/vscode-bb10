@@ -1,0 +1,22 @@
+--- a/deps/uv/BUILD.gn
++++ b/deps/uv/BUILD.gn
+@@ -188,6 +188,19 @@
+       "rt",
+     ]
+   }
++  if (is_qnx) {
++    sources += [
++      "include/uv/posix.h",
++      "src/unix/bsd-ifaddrs.c",
++      "src/unix/linux-inotify.c",
++      "src/unix/no-proctitle.c",
++      "src/unix/posix-hrtime.c",
++      "src/unix/posix-poll.c",
++      "src/unix/qnx.c",
++    ]
++    libs += [ "socket" ]
++    defines += [ "_QNX_SOURCE" ]
++  }
+   if (is_mac) {  # is_bsd
+     sources += [
+       "src/unix/bsd-ifaddrs.c",

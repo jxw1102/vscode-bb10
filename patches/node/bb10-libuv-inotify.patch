@@ -1,0 +1,115 @@
+diff --git a/deps/uv/include/uv/posix.h b/deps/uv/include/uv/posix.h
+index 9a96634db0e..c2435d7a8fe 100644
+--- a/deps/uv/include/uv/posix.h
++++ b/deps/uv/include/uv/posix.h
+@@ -22,10 +22,24 @@
+ #ifndef UV_POSIX_H
+ #define UV_POSIX_H
+ 
++#if defined(__QNXNTO__)
++#define UV_PLATFORM_INOTIFY_FIELDS                                           \
++  uv__io_t inotify_read_watcher;                                              \
++  void* inotify_watchers;                                                     \
++  int inotify_fd;
++
++#define UV_PLATFORM_FS_EVENT_FIELDS                                          \
++  void* watchers[2];                                                         \
++  int wd;
++#else
++#define UV_PLATFORM_INOTIFY_FIELDS
++#endif
++
+ #define UV_PLATFORM_LOOP_FIELDS                                               \
+   struct pollfd* poll_fds;                                                    \
+   size_t poll_fds_used;                                                       \
+   size_t poll_fds_size;                                                       \
+   unsigned char poll_fds_iterating;                                           \
++  UV_PLATFORM_INOTIFY_FIELDS
+ 
+ #endif /* UV_POSIX_H */
+diff --git a/deps/uv/src/unix/internal.h b/deps/uv/src/unix/internal.h
+index cee35c2106a..70a1acdd5d1 100644
+--- a/deps/uv/src/unix/internal.h
++++ b/deps/uv/src/unix/internal.h
+@@ -322,7 +322,7 @@ UV_UNUSED(static char* uv__basename_r(const char* path)) {
+   return s + 1;
+ }
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__QNXNTO__)
+ int uv__inotify_fork(uv_loop_t* loop, void* old_watchers);
+ #endif
+ 
+diff --git a/deps/uv/src/unix/linux-inotify.c b/deps/uv/src/unix/linux-inotify.c
+index c1bd260e16e..5104be5e85f 100644
+--- a/deps/uv/src/unix/linux-inotify.c
++++ b/deps/uv/src/unix/linux-inotify.c
+@@ -71,9 +71,23 @@ static int init_inotify(uv_loop_t* loop) {
+   if (loop->inotify_fd != -1)
+     return 0;
+ 
++#if defined(__QNXNTO__)
++  fd = inotify_init();
++  if (fd < 0)
++    return UV__ERR(errno);
++
++  int err = uv__cloexec(fd, 1);
++  if (err == 0)
++    err = uv__nonblock(fd, 1);
++  if (err != 0) {
++    uv__close(fd);
++    return err;
++  }
++#else
+   fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+   if (fd < 0)
+     return UV__ERR(errno);
++#endif
+ 
+   loop->inotify_fd = fd;
+   uv__io_init(&loop->inotify_read_watcher, uv__inotify_read, loop->inotify_fd);
+diff --git a/deps/uv/src/unix/posix-poll.c b/deps/uv/src/unix/posix-poll.c
+index 0f4bf93874b..85e87c86382 100644
+--- a/deps/uv/src/unix/posix-poll.c
++++ b/deps/uv/src/unix/posix-poll.c
+@@ -38,17 +38,40 @@ int uv__platform_loop_init(uv_loop_t* loop) {
+   loop->poll_fds_used = 0;
+   loop->poll_fds_size = 0;
+   loop->poll_fds_iterating = 0;
++#if defined(__QNXNTO__)
++  loop->inotify_fd = -1;
++  loop->inotify_watchers = NULL;
++#endif
+   return 0;
+ }
+ 
+ void uv__platform_loop_delete(uv_loop_t* loop) {
++#if defined(__QNXNTO__)
++  if (loop->inotify_fd != -1) {
++    uv__io_stop(loop, &loop->inotify_read_watcher, POLLIN);
++    uv__close(loop->inotify_fd);
++    loop->inotify_fd = -1;
++  }
++#endif
+   uv__free(loop->poll_fds);
+   loop->poll_fds = NULL;
+ }
+ 
+ int uv__io_fork(uv_loop_t* loop) {
++#if defined(__QNXNTO__)
++  void* old_watchers = loop->inotify_watchers;
++  int err;
++
++  uv__platform_loop_delete(loop);
++  err = uv__platform_loop_init(loop);
++  if (err != 0)
++    return err;
++
++  return uv__inotify_fork(loop, old_watchers);
++#else
+   uv__platform_loop_delete(loop);
+   return uv__platform_loop_init(loop);
++#endif
+ }
+ 
+ /* Allocate or dynamically resize our poll fds array.  */

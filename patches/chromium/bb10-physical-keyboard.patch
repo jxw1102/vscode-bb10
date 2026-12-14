@@ -1,0 +1,204 @@
+--- a/ui/ozone/platform/qnx_screen/BUILD.gn
++++ b/ui/ozone/platform/qnx_screen/BUILD.gn
+@@ -38,6 +38,7 @@
+     "//ui/display",
+     "//ui/display/types",
+     "//ui/events",
++    "//ui/events:dom_keycode_converter",
+     "//ui/events/ozone/layout:layout",
+     "//ui/gfx",
+     "//ui/gl",
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -21,6 +21,7 @@
+ #include "ui/events/types/event_type.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/keycodes/dom/dom_key.h"
++#include "ui/events/keycodes/dom/keycode_converter.h"
+ #include "ui/events/keycodes/keyboard_code_conversion.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/ozone/platform/qnx_screen/qnx_screen_sizes.h"
+@@ -343,19 +344,48 @@
+ // Translate a QNX Screen key symbol (sys/keycodes.h) into the Chromium key
+ // triple. Printable symbols are Unicode code points; special keys live in the
+ // Unicode private-use area (KEYCODE_PC_KEYS based).
+-QnxKeyMap MapQnxKey(int sym) {
++QnxKeyMap MapQnxKey(int sym, DomCode physical_code) {
+   QnxKeyMap m;
++  if (sym >= KEYCODE_F1 && sym <= KEYCODE_F12) {
++    // QNX symbols and USB usages are both sequential from F1 through F12.
++    m.dom_code = static_cast<DomCode>(
++        static_cast<uint32_t>(DomCode::F1) + (sym - KEYCODE_F1));
++    m.valid = DomCodeToNonPrintableDomKey(m.dom_code, &m.dom_key, &m.key_code);
++    return m;
++  }
+   switch (sym) {
+     case KEYCODE_RETURN:
+-    case KEYCODE_KP_ENTER:
+     case 0x0d:
+     case 0x0a:
+       m = {VKEY_RETURN, DomCode::ENTER, DomKey::ENTER, true};
+       return m;
++    case KEYCODE_KP_ENTER:
++      return {VKEY_RETURN, DomCode::NUMPAD_ENTER, DomKey::ENTER, true};
++    case KEYCODE_PAUSE:
++    case KEYCODE_BREAK:
++      return {VKEY_PAUSE, DomCode::PAUSE, DomKey::PAUSE, true};
++    case KEYCODE_PRINT:
++    case KEYCODE_SYSREQ:
++      return {VKEY_SNAPSHOT, DomCode::PRINT_SCREEN, DomKey::PRINT_SCREEN, true};
++    case KEYCODE_MENU:
++      return {VKEY_APPS, DomCode::CONTEXT_MENU, DomKey::CONTEXT_MENU, true};
++    case KEYCODE_NUM_LOCK:
++      return {VKEY_NUMLOCK, DomCode::NUM_LOCK, DomKey::NUM_LOCK, true};
++    case KEYCODE_SCROLL_LOCK:
++      return {VKEY_SCROLL, DomCode::SCROLL_LOCK, DomKey::SCROLL_LOCK, true};
++    case KEYCODE_LEFT_CTRL:
++      return {VKEY_CONTROL, DomCode::CONTROL_LEFT, DomKey::CONTROL, true};
++    case KEYCODE_RIGHT_CTRL:
++      return {VKEY_CONTROL, DomCode::CONTROL_RIGHT, DomKey::CONTROL, true};
++    case KEYCODE_LEFT_ALT:
++      return {VKEY_MENU, DomCode::ALT_LEFT, DomKey::ALT, true};
++    case KEYCODE_RIGHT_ALT:
++      return {VKEY_MENU, DomCode::ALT_RIGHT, DomKey::ALT, true};
+     case KEYCODE_BACKSPACE:
+       m = {VKEY_BACK, DomCode::BACKSPACE, DomKey::BACKSPACE, true};
+       return m;
+     case KEYCODE_TAB:
++    case KEYCODE_BACK_TAB:
+       m = {VKEY_TAB, DomCode::TAB, DomKey::TAB, true};
+       return m;
+     case KEYCODE_ESCAPE:
+@@ -421,6 +451,11 @@
+       m = {VKEY_SPACE, DomCode::SPACE, DomKey::FromCharacter(' '), true};
+     else if (m.key_code == VKEY_UNKNOWN && m.dom_code != DomCode::NONE)
+       m.key_code = DomCodeToUsLayoutKeyboardCode(m.dom_code);
++  } else if (physical_code != DomCode::NONE) {
++    // USB keyboards may report an action key with no corresponding symbol.
++    // Preserve the OS's text mapping for printable keys.
++    m.dom_code = physical_code;
++    m.valid = DomCodeToNonPrintableDomKey(physical_code, &m.dom_key, &m.key_code);
+   }
+   return m;
+ }
+@@ -461,26 +496,49 @@
+   }
+ }
+ 
++int QnxShortcutSymbol(int symbol, int cap, int modifiers) {
++  if ((modifiers & (KEYMOD_CTRL | KEYMOD_ALTGR | KEYMOD_ALTGR_LOCK)) !=
++      KEYMOD_CTRL) {
++    return symbol;
++  }
++  // Screen can encode Ctrl+letter as the corresponding ASCII control byte.
++  // Chromium expects the printable key plus the Control modifier for dispatch.
++  if (cap >= 0x20 && cap <= 0x7e &&
++      (symbol == (cap & 0x1f) || (symbol == 0x7f && cap == '?'))) {
++    return cap;
++  }
++  return symbol;
++}
++
+ }  // namespace
+ 
+ void QnxScreenEventSource::ProcessKeyboardEvent(screen_event_t ev) {
+   base::MarkQnxProcessPumpActive();
+   int kflags = 0;
+-  screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_FLAGS, &kflags);
+-  int sym = 0;
+-  screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_SYM, &sym);
++  if (screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_FLAGS, &kflags) != 0)
++    return;
++  int raw_sym = 0;
++  screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_SYM, &raw_sym);
+   int mods = 0;
+   screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_MODIFIERS, &mods);
+ 
+   const bool down = (kflags & SCREEN_FLAG_KEY_DOWN) != 0;
+   const bool repeat = (kflags & SCREEN_FLAG_KEY_REPEAT) != 0;
++  const bool alt_graph = (mods & (KEYMOD_ALTGR | KEYMOD_ALTGR_LOCK)) != 0;
++  const bool trace_keys = QnxKeyTrace();
++  int cap = 0;
++  if ((kflags & SCREEN_FLAG_CAP_VALID) &&
++      screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_CAP, &cap) != 0) {
++    cap = 0;
++  }
++  const int sym = QnxShortcutSymbol(raw_sym, cap, mods);
+ 
+   // Work out Shift before anyone sees the key, so the address bar and the
+   // page get the same character.
+   const bool was_armed = shift_state_.armed();
+   const QnxShiftState::Result shift =
+       shift_state_.Apply(sym, mods, down, repeat);
+-  const bool alt_mod = (mods & KEYMOD_ALT) != 0;
++  const bool alt_mod = !alt_graph && (mods & KEYMOD_ALT) != 0;
+ 
+   int effective_sym = shift.sym;
+   if (alt_mod) {
+@@ -492,11 +550,24 @@
+       effective_sym = alt_sym;
+   }
+ 
+-  if (QnxKeyTrace()) {
+-    int cap = 0;
+-    screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_CAP, &cap);
++  DomCode physical_code = DomCode::NONE;
++  int scan = 0;
++  if ((kflags & SCREEN_FLAG_SCAN_VALID) &&
++      screen_get_event_property_iv(ev, SCREEN_PROPERTY_KEY_SCAN, &scan) == 0 &&
++      scan > 0 && scan <= 0xffff) {
++    constexpr uint32_t kUsbKeyboardUsagePage = 0x00070000;
++    physical_code = KeycodeConverter::UsbKeycodeToDomCode(
++        kUsbKeyboardUsagePage | static_cast<uint32_t>(scan));
++  }
++
++  // The key cap is unmodified. Keep it as the key's identity when Screen
++  // supplies no usable scan code, including for the Passport's Alt layer.
++  if (physical_code == DomCode::NONE && cap != 0)
++    physical_code = MapQnxKey(cap, DomCode::NONE).dom_code;
++
++  if (trace_keys) {
+     char sym_s[12], cap_s[12], out_s[12];
+-    QnxKbdDescribeSym(sym, sym_s, sizeof(sym_s));
++    QnxKbdDescribeSym(raw_sym, sym_s, sizeof(sym_s));
+     QnxKbdDescribeSym(cap, cap_s, sizeof(cap_s));
+     QnxKbdDescribeSym(effective_sym, out_s, sizeof(out_s));
+     QnxKeyTracef(
+@@ -509,7 +580,7 @@
+   if (key_cb && key_cb(effective_sym, down))
+     return;
+ 
+-  QnxKeyMap m = MapQnxKey(effective_sym);
++  QnxKeyMap m = MapQnxKey(effective_sym, physical_code);
+   if (m.valid) {
+     if (m.dom_code == DomCode::NONE) {
+       if (m.dom_key != DomKey::NONE)
+@@ -523,6 +594,11 @@
+   if (!m.valid)
+     return;
+ 
++  // Keep the translated symbol for text input and the physical position for
++  // KeyboardEvent.code, including when a modifier changes the symbol.
++  if (physical_code != DomCode::NONE)
++    m.dom_code = physical_code;
++
+   // Only a Shift that applies to this key is reported with it. An armed tap
+   // or Caps Lock must not turn Enter into Shift+Enter.
+   int flags = 0;
+@@ -530,8 +606,16 @@
+     flags |= EF_SHIFT_DOWN;
+   if (shift.caps_lock)
+     flags |= EF_CAPS_LOCK_ON;
++  if (mods & KEYMOD_NUM_LOCK)
++    flags |= EF_NUM_LOCK_ON;
++  if (mods & KEYMOD_SCROLL_LOCK)
++    flags |= EF_SCROLL_LOCK_ON;
++  if (down && repeat)
++    flags |= EF_IS_REPEAT;
+   if (mods & KEYMOD_CTRL)
+     flags |= EF_CONTROL_DOWN;
++  if (alt_graph)
++    flags |= EF_ALTGR_DOWN;
+   // Do NOT set EF_ALT_DOWN for printable characters: on BB10 keyboards Alt is
+   // the symbol/number layer (Alt+W = '1'), not a shortcut modifier. Blink
+   // treats Alt+key as an accelerator and suppresses the keypress, which is why

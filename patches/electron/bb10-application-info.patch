@@ -1,0 +1,41 @@
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -538,7 +538,10 @@
+   sources = filenames.lib_sources
+   if (is_qnx) {
+     libs += [ "bps" ]
+-    sources += [ "shell/common/platform_util_qnx.cc" ]
++    sources += [
++      "shell/common/application_info_qnx.cc",
++      "shell/common/platform_util_qnx.cc",
++    ]
+   }
+   if (is_win) {
+     sources += filenames.lib_sources_win
+--- /dev/null
++++ b/shell/common/application_info_qnx.cc
+@@ -0,0 +1,24 @@
++// Copyright (c) 2013 GitHub, Inc.
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/common/application_info.h"
++
++#include "electron/electron_version.h"
++
++namespace electron {
++
++std::string GetApplicationName() {
++  const std::string& name = OverriddenApplicationName();
++  return name.empty() ? ELECTRON_PRODUCT_NAME : name;
++}
++
++std::string GetApplicationVersion() {
++  const std::string& version = OverriddenApplicationVersion();
++  if (!version.empty())
++    return version;
++  return GetApplicationName() == ELECTRON_PRODUCT_NAME ? ELECTRON_VERSION_STRING
++                                                       : "0.0";
++}
++
++}  // namespace electron

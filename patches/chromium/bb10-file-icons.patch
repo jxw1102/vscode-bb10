@@ -1,0 +1,72 @@
+diff --git a/chrome/browser/icon_loader_qnx.cc b/chrome/browser/icon_loader_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/chrome/browser/icon_loader_qnx.cc
+@@ -0,0 +1,67 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/icon_loader.h"
++
++#include <algorithm>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/base_paths.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/numerics/safe_conversions.h"
++#include "base/path_service.h"
++#include "base/process/launch.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/task/thread_pool.h"
++#include "ui/gfx/image/image_png_rep.h"
++
++namespace {
++
++gfx::Image LoadQnxFileIcon(const base::FilePath& path,
++                          IconLoader::IconSize size,
++                          float scale) {
++  base::FilePath executable_dir;
++  if (path.value().find('\0') != std::string::npos ||
++      !base::PathService::Get(base::DIR_EXE, &executable_dir)) {
++    return {};
++  }
++
++  const int logical_pixels =
++      size == IconLoader::SMALL ? 16 : size == IconLoader::NORMAL ? 32 : 48;
++  const int pixels = std::clamp(base::ClampRound(logical_pixels * scale), 1, 256);
++  const base::FilePath picker = executable_dir.Append("bin/bb10-file-picker");
++  const std::vector<std::string> arguments = {
++      picker.value(), "icon", path.value(), base::NumberToString(pixels)};
++  std::string output;
++  if (!base::GetAppOutput(arguments, &output) || output.empty())
++    return {};
++
++  auto png = base::MakeRefCounted<base::RefCountedBytes>(
++      std::vector<uint8_t>(output.begin(), output.end()));
++  return gfx::Image({gfx::ImagePNGRep(std::move(png), scale)});
++}
++
++}  // namespace
++
++IconLoader::IconGroup IconLoader::GroupForFilepath(
++    const base::FilePath& file_path) {
++  return base::DirectoryExists(file_path) ? "inode/directory"
++                                         : file_path.FinalExtension();
++}
++
++scoped_refptr<base::TaskRunner> IconLoader::GetReadIconTaskRunner() {
++  return base::ThreadPool::CreateTaskRunner(traits());
++}
++
++void IconLoader::ReadIcon() {
++  target_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(callback_),
++                               LoadQnxFileIcon(file_path_, icon_size_, scale_),
++                               group_));
++  delete this;
++}

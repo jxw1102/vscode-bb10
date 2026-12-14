@@ -1,0 +1,11 @@
+--- a/src/vs/workbench/browser/workbench.contribution.ts
++++ b/src/vs/workbench/browser/workbench.contribution.ts
+@@ -548,7 +548,7 @@
+ 			},
+ 			'workbench.view.alwaysShowHeaderActions': {
+ 				'type': 'boolean',
+-				'default': false,
++				'default': true,
+ 				'description': localize('viewVisibility', "Controls the visibility of view header actions. View header actions may either be always visible, or only visible when that view is focused or hovered over.")
+ 			},
+ 			'workbench.fontAliasing': {

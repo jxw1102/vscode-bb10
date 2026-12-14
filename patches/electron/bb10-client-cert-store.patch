@@ -1,0 +1,20 @@
+--- a/shell/browser/electron_browser_client.cc
++++ b/shell/browser/electron_browser_client.cc
+@@ -129,7 +129,7 @@
+ #include "net/ssl/client_cert_store_win.h"
+ #elif BUILDFLAG(IS_MAC)
+ #include "net/ssl/client_cert_store_mac.h"
+-#elif defined(USE_OPENSSL)
++#elif defined(USE_OPENSSL) || BUILDFLAG(IS_QNX)
+ #include "net/ssl/client_cert_store.h"
+ #endif
+ 
+@@ -796,7 +796,7 @@
+   return std::make_unique<net::ClientCertStoreWin>();
+ #elif BUILDFLAG(IS_MAC)
+   return std::make_unique<net::ClientCertStoreMac>();
+-#elif defined(USE_OPENSSL)
++#elif defined(USE_OPENSSL) || BUILDFLAG(IS_QNX)
+   return std::unique_ptr<net::ClientCertStore>();
+ #endif
+ }

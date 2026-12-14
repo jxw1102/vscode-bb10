@@ -1,0 +1,171 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -641,4 +641,8 @@
+   sources = filenames.lib_sources
++  if (is_qnx) {
++    libs += [ "bps" ]
++    sources += [ "shell/common/platform_util_qnx.cc" ]
++  }
+   if (is_win) {
+     sources += filenames.lib_sources_win
+   }
+diff --git a/shell/common/platform_util_qnx.cc b/shell/common/platform_util_qnx.cc
+new file mode 100644
+index 0000000..27dc62c
+--- /dev/null
++++ b/shell/common/platform_util_qnx.cc
+@@ -0,0 +1,153 @@
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/common/platform_util.h"
++
++#include <bps/bps.h>
++#include <bps/navigator.h>
++#include <bps/soundplayer.h>
++#include <stdio.h>
++#include <time.h>
++
++#include <utility>
++
++#include "base/containers/span.h"
++#include "base/files/file.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/strings/strcat.h"
++#include "base/task/thread_pool.h"
++#include "base/uuid.h"
++#include "net/base/filename_util.h"
++#include "shell/common/platform_util_internal.h"
++#include "url/gurl.h"
++
++namespace platform_util {
++
++namespace {
++
++std::string CallNavigator(int (*operation)(const char*, char**),
++                          const std::string& value) {
++  if (bps_initialize() != BPS_SUCCESS)
++    return "Could not initialize BlackBerry Platform Services";
++
++  char* message = nullptr;
++  const int result = operation(value.c_str(), &message);
++  std::string error;
++  if (result != BPS_SUCCESS)
++    error = message ? message : "BlackBerry Navigator rejected the request";
++  if (message)
++    bps_free(message);
++  bps_shutdown();
++  return error;
++}
++
++}  // namespace
++
++void ShowItemInFolder(const base::FilePath& full_path) {
++  OpenPath(full_path.DirName(), base::BindOnce([](const std::string& error) {
++             if (!error.empty())
++               LOG(ERROR) << error;
++           }));
++}
++
++void OpenPath(const base::FilePath& full_path, OpenCallback callback) {
++  if (!full_path.IsAbsolute() || full_path.ReferencesParent()) {
++    std::move(callback).Run("Expected an absolute file path");
++    return;
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock()},
++      base::BindOnce(&CallNavigator, &navigator_open_file, full_path.value()),
++      std::move(callback));
++}
++
++void OpenExternal(const GURL& url,
++                  const OpenExternalOptions&,
++                  OpenCallback callback) {
++  if (!url.is_valid()) {
++    std::move(callback).Run("Invalid external URL");
++    return;
++  }
++  if (url.SchemeIsFile()) {
++    base::FilePath path;
++    if (!net::FileURLToFilePath(url, &path)) {
++      std::move(callback).Run("Invalid local file URL");
++      return;
++    }
++    OpenPath(path, std::move(callback));
++    return;
++  }
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock()},
++      base::BindOnce(&CallNavigator, &navigator_invoke, url.spec()),
++      std::move(callback));
++}
++
++void Beep() {
++  if (bps_initialize() == BPS_SUCCESS) {
++    soundplayer_play_sound("notification_general");
++    bps_shutdown();
++  }
++}
++
++namespace internal {
++
++bool PlatformTrashItem(const base::FilePath& path, std::string* error) {
++  const base::FilePath source = path.StripTrailingSeparators();
++  const base::FilePath trash = base::GetHomeDir().Append(".local/share/Trash");
++  if (!source.IsAbsolute() || source.ReferencesParent() ||
++      source == trash || source.IsParent(trash) || trash.IsParent(source)) {
++    *error = "Invalid path for moving to the application Trash";
++    return false;
++  }
++
++  const base::FilePath files = trash.Append("files");
++  const base::FilePath info = trash.Append("info");
++  if (!base::CreateDirectory(files) || !base::CreateDirectory(info)) {
++    *error = "Could not create the application Trash";
++    return false;
++  }
++
++  const auto original_url = net::FilePathToFileURL(source);
++  const time_t now = time(nullptr);
++  struct tm local_time;
++  char date[20];
++  if (!original_url.is_valid() || !localtime_r(&now, &local_time) ||
++      !strftime(date, sizeof(date), "%Y-%m-%dT%H:%M:%S", &local_time)) {
++    *error = "Could not record the original path and deletion date";
++    return false;
++  }
++
++  const std::string id = base::Uuid::GenerateRandomV4().AsLowercaseString();
++  const base::FilePath destination = files.Append(id);
++  const base::FilePath info_file = info.Append(id + ".trashinfo");
++  const std::string contents = base::StrCat(
++      {"[Trash Info]\nPath=", original_url.path(), "\nDeletionDate=", date, "\n"});
++
++  base::File metadata(info_file, base::File::FLAG_CREATE | base::File::FLAG_WRITE);
++  if (!metadata.IsValid()) {
++    *error = "Could not create the Trash information file";
++    return false;
++  }
++  const bool saved =
++      metadata.WriteAtCurrentPosAndCheck(base::as_bytes(base::span(contents))) &&
++      metadata.Flush();
++  metadata.Close();
++  if (!saved) {
++    base::DeleteFile(info_file);
++    *error = "Could not save the Trash information file";
++    return false;
++  }
++  if (rename(source.value().c_str(), destination.value().c_str()) != 0) {
++    base::DeleteFile(info_file);
++    *error = "Could not move the item into the application Trash";
++    return false;
++  }
++  return true;
++}
++
++}  // namespace internal
++
++}  // namespace platform_util

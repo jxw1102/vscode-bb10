@@ -1,0 +1,40 @@
+diff --git a/src/tracing/core/tracing_service_impl.cc b/src/tracing/core/tracing_service_impl.cc
+index 45ce1eb..3c7a0bb 100644
+--- a/src/tracing/core/tracing_service_impl.cc
++++ b/src/tracing/core/tracing_service_impl.cc
+@@ -2518,7 +2518,11 @@ bool TracingServiceImpl::WriteIntoFile(TracingSession* tracing_session,
+   uint64_t total_wr_size = 0;
+ 
+   // writev() can take at most IOV_MAX entries per call. Batch them.
++#if PERFETTO_BUILDFLAG(PERFETTO_OS_QNX)
++  constexpr size_t kIOVMax = _XOPEN_IOV_MAX;
++#else
+   constexpr size_t kIOVMax = IOV_MAX;
++#endif
+   for (size_t i = 0; i < num_iovecs; i += kIOVMax) {
+     int iov_batch_size = static_cast<int>(std::min(num_iovecs - i, kIOVMax));
+     ssize_t wr_size = PERFETTO_EINTR(writev(fd, &iovecs[i], iov_batch_size));
+diff --git a/src/tracing/ipc/posix_shared_memory.cc b/src/tracing/ipc/posix_shared_memory.cc
+index 40fa962..e1fa6f6 100644
+--- a/src/tracing/ipc/posix_shared_memory.cc
++++ b/src/tracing/ipc/posix_shared_memory.cc
+@@ -20,6 +20,7 @@
+     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID) || \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE) ||   \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FUCHSIA) || \
++    PERFETTO_BUILDFLAG(PERFETTO_OS_QNX) ||    \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_WASM)
+ 
+ #include <fcntl.h>
+diff --git a/src/tracing/ipc/posix_shared_memory.h b/src/tracing/ipc/posix_shared_memory.h
+index d620991..7fdc553 100644
+--- a/src/tracing/ipc/posix_shared_memory.h
++++ b/src/tracing/ipc/posix_shared_memory.h
+@@ -23,6 +23,7 @@
+     PERFETTO_BUILDFLAG(PERFETTO_OS_ANDROID) || \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_APPLE) ||   \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_FUCHSIA) || \
++    PERFETTO_BUILDFLAG(PERFETTO_OS_QNX) ||    \
+     PERFETTO_BUILDFLAG(PERFETTO_OS_WASM)
+ 
+ #include <stddef.h>

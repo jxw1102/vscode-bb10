@@ -1,0 +1,14 @@
+diff --git a/base/logging.cc b/base/logging.cc
+index 8da3cf01dd..68bdd902ae 100644
+--- a/base/logging.cc
++++ b/base/logging.cc
+@@ -503,7 +503,8 @@ std::string BuildCrashString(const char* file,
+     }
+   }
+ 
+-  return base::StringPrintf("%s:%d: %s", file, line, message_without_prefix);
++  return base::StringPrintf("%s:%d: %s", file ? file : "", line,
++                            message_without_prefix);
+ }
+ 
+ // Invokes macro to record trace event when a log message is emitted.

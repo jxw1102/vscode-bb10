@@ -1,0 +1,17 @@
+{
+    "path": "/bin/sh",
+    "overrideName": true,
+    "env": {
+        "NATIVE_TOOLS": "/accounts/1000/shared/misc/berrycore",
+        "PATH": "${env:BB10_CODE_RUNTIME}/bin:/accounts/1000/shared/misc/berrycore/bin:/accounts/1000/shared/misc/berrycore/sbin:${env:PATH}",
+        "LD_LIBRARY_PATH": "${env:BB10_CODE_RUNTIME}:/accounts/1000/shared/misc/berrycore/lib",
+        "QNX_HOST": "/accounts/1000/shared/misc/berrycore",
+        "QCONF_OVERRIDE": "/accounts/1000/shared/misc/berrycore/qconf-override.mk",
+        "TIGRC": "/accounts/1000/shared/misc/berrycore/etc/tigrc",
+        "VIMRUNTIME": "/accounts/1000/shared/misc/berrycore/share/vim/vim91",
+        "MAGIC": "/accounts/1000/shared/misc/berrycore/share/misc/magic.mgc",
+        "MANPATH": "/accounts/1000/shared/misc/berrycore/man:/accounts/1000/shared/misc/berrycore/share/man",
+        "GROFF_FONT_PATH": "/accounts/1000/shared/misc/berrycore/share/groff/1.19.2/font:/accounts/1000/shared/misc/berrycore/share/groff/site-font",
+        "GROFF_TMAC_PATH": "/accounts/1000/shared/misc/berrycore/share/groff/1.19.2/tmac:/accounts/1000/shared/misc/berrycore/share/groff/site-tmac"
+    }
+}

@@ -1,0 +1,97 @@
+diff --git a/src/compiler/turboshaft/type-parser.h b/src/compiler/turboshaft/type-parser.h
+index 360264e..cfd22dc 100644
+--- a/src/compiler/turboshaft/type-parser.h
++++ b/src/compiler/turboshaft/type-parser.h
+@@ -7,39 +7,45 @@
+ 
+ #include "src/compiler/turboshaft/types.h"
+ 
+-// QNX's libstdc++ 9.3 is missing std::stoul/stoull/stof/stod.
+-#ifdef __QNX__
+ #include <cstdlib>
+-namespace std {
+-  inline unsigned long stoul(const std::string& s, std::size_t* pos = nullptr, int base = 10) {
+-    char* end = nullptr;
+-    unsigned long result = ::strtoul(s.c_str(), &end, base);
+-    if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
+-    return result;
+-  }
+-  inline unsigned long long stoull(const std::string& s, std::size_t* pos = nullptr, int base = 10) {
+-    char* end = nullptr;
+-    unsigned long long result = ::strtoull(s.c_str(), &end, base);
+-    if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
+-    return result;
+-  }
+-  inline float stof(const std::string& s, std::size_t* pos = nullptr) {
+-    char* end = nullptr;
+-    float result = ::strtof(s.c_str(), &end);
+-    if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
+-    return result;
+-  }
+-  inline double stod(const std::string& s, std::size_t* pos = nullptr) {
+-    char* end = nullptr;
+-    double result = ::strtod(s.c_str(), &end);
+-    if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
+-    return result;
+-  }
+-}
+-#endif
+ 
+ namespace v8::internal::compiler::turboshaft {
+ 
++namespace number_conversion {
++#ifdef __QNX__
++// BB10 libraries expose the C functions directly.
++inline unsigned long stoul(const std::string& s, std::size_t* pos = nullptr, int base = 10) {
++  char* end = nullptr;
++  unsigned long result = ::strtoul(s.c_str(), &end, base);
++  if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
++  return result;
++}
++inline unsigned long long stoull(const std::string& s, std::size_t* pos = nullptr, int base = 10) {
++  char* end = nullptr;
++  unsigned long long result = ::strtoull(s.c_str(), &end, base);
++  if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
++  return result;
++}
++inline float stof(const std::string& s, std::size_t* pos = nullptr) {
++  char* end = nullptr;
++  float result = ::strtof(s.c_str(), &end);
++  if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
++  return result;
++}
++inline double stod(const std::string& s, std::size_t* pos = nullptr) {
++  char* end = nullptr;
++  double result = ::strtod(s.c_str(), &end);
++  if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
++  return result;
++}
++#else
++using std::stod;
++using std::stof;
++using std::stoul;
++using std::stoull;
++#endif
++}  // namespace number_conversion
++
+ // TypeParser is used to construct a Type from a string literal.
+ // It's primary use is the %CheckTurboshaftTypeOf intrinsic, which allows
+ // mjsunit tests to check the static type of expressions. Typically the string
+@@ -132,13 +138,13 @@ class TypeParser {
+     // (e.g. using std::from_chars).
+     std::string s(str_.cbegin() + pos_, str_.cend());
+     if constexpr (std::is_same_v<T, uint32_t>) {
+-      result = static_cast<uint32_t>(std::stoul(s, &read));
++      result = static_cast<uint32_t>(number_conversion::stoul(s, &read));
+     } else if constexpr (std::is_same_v<T, uint64_t>) {
+-      result = std::stoull(s, &read);
++      result = number_conversion::stoull(s, &read);
+     } else if constexpr (std::is_same_v<T, float>) {
+-      result = std::stof(s, &read);
++      result = number_conversion::stof(s, &read);
+     } else if constexpr (std::is_same_v<T, double>) {
+-      result = std::stod(s, &read);
++      result = number_conversion::stod(s, &read);
+     }
+     if (read == 0) return base::nullopt;
+     pos_ += read;

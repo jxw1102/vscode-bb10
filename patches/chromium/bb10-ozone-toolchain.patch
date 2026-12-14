@@ -1,0 +1,20 @@
+diff --git a/build/config/ozone.gni b/build/config/ozone.gni
+--- a/build/config/ozone.gni
++++ b/build/config/ozone.gni
+@@ -105,6 +105,16 @@
+   }
+ }
+ 
++# BB10 build arguments also reach the Linux tools that produce V8 snapshots.
++# Keep Screen and its SDK dependencies confined to the device toolchain.
++if (!is_qnx && ozone_platform_qnx_screen) {
++  ozone_platform_qnx_screen = false
++  if (ozone_platform == "qnx_screen") {
++    ozone_platform = "headless"
++    ozone_platform_headless = true
++  }
++}
++
+ import(ozone_extra_path)
+ 
+ _ozone_extra_directory = get_path_info(ozone_extra_path, "dir")

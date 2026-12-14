@@ -1,0 +1,76 @@
+--- a/extensions/browser/api/web_request/form_data_parser.cc
++++ b/extensions/browser/api/web_request/form_data_parser.cc
+@@ -71,7 +71,7 @@
+ base::LazyInstance<Patterns>::Leaky g_patterns = LAZY_INSTANCE_INITIALIZER;
+ 
+ bool ConsumePrefix(std::string_view* str, std::string_view prefix) {
+-  if (!str->starts_with(prefix)) {
++  if (!base::StartsWith(*str, prefix)) {
+     return false;
+   }
+   str->remove_prefix(prefix.size());
+@@ -428,7 +428,7 @@
+ 
+ bool FormDataParserMultipart::FinishReadingPart(base::StringPiece* data) {
+   std::string_view orig = source_;
+-  while (!source_.starts_with(dash_boundary_separator_)) {
++  while (!base::StartsWith(source_, dash_boundary_separator_)) {
+     if (!RE2::Consume(&source_, crlf_free_pattern()) ||
+         !ConsumePrefix(&source_, kCRLF)) {
+       state_ = STATE_ERROR;
+@@ -522,7 +522,7 @@
+   switch (state_) {
+     case STATE_INIT:
+       // Seek behind the preamble.
+-      while (!source_.starts_with(dash_boundary_separator_)) {
++      while (!base::StartsWith(source_, dash_boundary_separator_)) {
+         if (!RE2::Consume(&source_, preamble_pattern())) {
+           state_ = STATE_ERROR;
+           break;
+diff --git a/extensions/browser/events/event_ack_data.cc b/extensions/browser/events/event_ack_data.cc
+index 11acdea8b9..ee0397f262 100644
+--- a/extensions/browser/events/event_ack_data.cc
++++ b/extensions/browser/events/event_ack_data.cc
+@@ -69,7 +69,7 @@ void EventAckData::IncrementInflightEvent(
+ void EventAckData::EmitLateAckedEventTask(int event_id) {
+   // If the event is still present then we haven't received the ack yet in
+   // `EventAckData::DecrementInflightEvent()`.
+-  if (unacked_events_.contains(event_id)) {
++  if (unacked_events_.find(event_id) != unacked_events_.end()) {
+     base::UmaHistogramBoolean(
+         "Extensions.Events.DidDispatchToAckSucceed.ExtensionServiceWorker",
+         false);
+diff --git a/extensions/browser/api/messaging/extension_message_port.cc b/extensions/browser/api/messaging/extension_message_port.cc
+index 4630ca263b..59b9fecd15 100644
+--- a/extensions/browser/api/messaging/extension_message_port.cc
++++ b/extensions/browser/api/messaging/extension_message_port.cc
+@@ -8,6 +8,7 @@
+ #include <utility>
+ 
+ #include "base/containers/contains.h"
++#include "base/containers/cxx20_erase_map.h"
+ #include "base/containers/cxx20_erase_set.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
+@@ -660,7 +661,7 @@ bool ExtensionMessagePort::UnregisterFrame(
+ bool ExtensionMessagePort::UnregisterFramesUnderMainFrame(
+     content::RenderFrameHost* main_frame) {
+   CHECK(pending_frames_.empty());
+-  if (std::erase_if(frames_,
++  if (base::EraseIf(frames_,
+                     [&main_frame](const auto& item) {
+                       return item.first->GetOutermostMainFrame() == main_frame;
+                     }) != 0 &&
+diff --git a/extensions/browser/api/scripting/scripting_utils.h b/extensions/browser/api/scripting/scripting_utils.h
+index 2712be24aa..edddd29f04 100644
+--- a/extensions/browser/api/scripting/scripting_utils.h
++++ b/extensions/browser/api/scripting/scripting_utils.h
+@@ -102,7 +102,7 @@ std::unique_ptr<UserScriptList> UpdateScripts(
+ 
+   // Verify scripts to update have previously been loaded.
+   for (const auto& script : scripts_to_update) {
+-    if (!loaded_scripts_metadata.contains(script.id)) {
++    if (loaded_scripts_metadata.find(script.id) == loaded_scripts_metadata.end()) {
+       *error = ErrorUtils::FormatErrorMessage(
+           "Script with ID '*' does not exist or is not fully registered",
+           UserScript::TrimPrefixFromScriptID(script.id));

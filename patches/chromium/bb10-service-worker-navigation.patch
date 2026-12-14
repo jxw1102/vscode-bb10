@@ -1,0 +1,22 @@
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -5000,7 +5000,6 @@
+       (frame_tree_node_->pending_frame_policy().sandbox_flags &
+        network::mojom::WebSandboxFlags::kOrigin) !=
+       network::mojom::WebSandboxFlags::kOrigin;
+-#if !BUILDFLAG(IS_QNX)
+   if (can_create_service_worker) {
+     ServiceWorkerContextWrapper* service_worker_context =
+         static_cast<ServiceWorkerContextWrapper*>(
+@@ -5010,11 +5009,6 @@
+         base::BindRepeating(&NavigationRequest::OnServiceWorkerAccessed,
+                             weak_factory_.GetWeakPtr()));
+   }
+-#else
+-  // BB10 builds disable ServiceWorker; probing registration during the nav
+-  // interceptor chain still cost ~10–20s before the network request started.
+-  (void)can_create_service_worker;
+-#endif
+ 
+   // Mark the fetch_start (Navigation Timing API).
+   commit_params_->navigation_timing->fetch_start = base::TimeTicks::Now();

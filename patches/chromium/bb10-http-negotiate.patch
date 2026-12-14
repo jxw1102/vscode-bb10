@@ -1,0 +1,50 @@
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -82,6 +82,14 @@
+ #    Android : Uses an external authenticator. See
+ #              https://www.chromium.org/developers/design-documents/http-authentication/writing-a-spnego-authenticator-for-chrome-on-android
+ use_external_gssapi = use_kerberos && !is_android && !is_win
++
++if (is_qnx && use_external_gssapi) {
++  assert(bb10_kerberos_include_dir != "",
++         "Set bb10_kerberos_include_dir to the BB10 MIT Kerberos headers.")
++  config("bb10_gssapi_headers") {
++    include_dirs = [ bb10_kerberos_include_dir ]
++  }
++}
+ 
+ config("net_test_config") {
+   if (use_remote_test_server) {
+@@ -1697,6 +1705,9 @@
+   }
+ 
+   public_configs = net_configs
++  if (is_qnx && use_external_gssapi) {
++    public_configs += [ ":bb10_gssapi_headers" ]
++  }
+ 
+   if (use_gio) {
+     public_configs += [ "//build/linux:gio_config" ]
+--- a/net/features.gni
++++ b/net/features.gni
+@@ -19,6 +19,9 @@
+   # (krb5.conf and so on).
+   # TODO(fuchsia): Enable kerberos on Fuchsia when it's implemented there.
+   use_kerberos = !is_ios && !is_fuchsia && !is_castos && !is_cast_android
++
++  # Header directory from the BB10 MIT Kerberos client build.
++  bb10_kerberos_include_dir = ""
+ 
+   # Do not disable brotli filter by default.
+   disable_brotli_filter = false
+--- a/net/http/http_auth_gssapi_posix.cc
++++ b/net/http/http_auth_gssapi_posix.cc
+@@ -372,6 +372,8 @@
+       "/System/Library/Frameworks/GSS.framework/GSS"
+ #elif BUILDFLAG(IS_OPENBSD)
+       "libgssapi.so"  // Heimdal - OpenBSD
++#elif BUILDFLAG(IS_QNX)
++      "libgssapi_krb5.so.2"  // Bundled MIT Kerberos.
+ #else
+       "libgssapi_krb5.so.2",  // MIT Kerberos - FC, Suse10, Debian
+       "libgssapi.so.4",       // Heimdal - Suse10, MDK

@@ -1,0 +1,103 @@
+diff --git a/binding.gyp b/binding.gyp
+index 9e8780e..3216200 100644
+--- a/binding.gyp
++++ b/binding.gyp
+@@ -68,7 +68,7 @@
+             # http://www.gnu.org/software/gnulib/manual/html_node/forkpty.html
+             #   One some systems (at least including Cygwin, Interix,
+             #   OSF/1 4 and 5, and Mac OS X) linking with -lutil is not required.
+-            ['OS=="mac" or OS=="solaris"', {
++            ['OS=="mac" or OS=="solaris" or OS=="qnx"', {
+               'libraries!': [
+                 '-lutil'
+               ]
+diff --git a/src/unix/pty.cc b/src/unix/pty.cc
+index 2083367..adea88e 100644
+--- a/src/unix/pty.cc
++++ b/src/unix/pty.cc
+@@ -47,6 +47,8 @@
+ #elif defined(__OpenBSD__)
+ #include <util.h>
+ #include <termios.h>
++#elif defined(__QNXNTO__)
++#include "bb10-pty.h"
+ #endif
+ 
+ /* Some platforms name VWERASE and VDISCARD differently */
+@@ -453,6 +455,19 @@ Napi::Value PtyFork(const Napi::CallbackInfo& info) {
+     argv[i + 1] = strdup(arg.c_str());
+   }
+ 
++#if defined(__QNXNTO__)
++  char pty_name[bb10_pty::kNameSize];
++  pid = bb10_pty::Spawn(&master, pty_name, term, &winp, cwd_.c_str(), uid, gid, argv, env);
++  if (pid == -1) {
++    throw Napi::Error::New(napiEnv, std::string("Start terminal process: ") + strerror(errno));
++  }
++  if (pty_nonblock(master) == -1) {
++    close(master);
++    kill(pid, SIGKILL);
++    while (waitpid(pid, nullptr, 0) == -1 && errno == EINTR) {}
++    throw Napi::Error::New(napiEnv, "Could not set master fd to nonblocking.");
++  }
++#else
+   sigset_t newmask, oldmask;
+   struct sigaction sig_action;
+   // temporarily block all signals
+@@ -515,12 +530,17 @@ Napi::Value PtyFork(const Napi::CallbackInfo& info) {
+         throw Napi::Error::New(napiEnv, "Could not set master fd to nonblocking.");
+       }
+   }
++#endif  // defined(__QNXNTO__)
+ #endif
+ 
+   Napi::Object obj = Napi::Object::New(napiEnv);
+   obj.Set("fd", Napi::Number::New(napiEnv, master));
+   obj.Set("pid", Napi::Number::New(napiEnv, pid));
++#if defined(__QNXNTO__)
++  obj.Set("pty", Napi::String::New(napiEnv, pty_name));
++#else
+   obj.Set("pty", Napi::String::New(napiEnv, ptsname(master)));
++#endif
+ 
+   // Set up process exit callback.
+   Napi::Function cb = info[10].As<Napi::Function>();
+@@ -547,7 +567,12 @@ Napi::Value PtyOpen(const Napi::CallbackInfo& info) {
+ 
+   // pty
+   int master, slave;
++#if defined(__QNXNTO__)
++  char pty_name[bb10_pty::kNameSize];
++  int ret = bb10_pty::Open(&master, &slave, pty_name, nullptr, &winp);
++#else
+   int ret = openpty(&master, &slave, nullptr, NULL, static_cast<winsize*>(&winp));
++#endif
+ 
+   if (ret == -1) {
+     throw Napi::Error::New(env, "openpty(3) failed.");
+@@ -564,7 +589,11 @@ Napi::Value PtyOpen(const Napi::CallbackInfo& info) {
+   Napi::Object obj = Napi::Object::New(env);
+   obj.Set("master", Napi::Number::New(env, master));
+   obj.Set("slave", Napi::Number::New(env, slave));
++#if defined(__QNXNTO__)
++  obj.Set("pty", Napi::String::New(env, pty_name));
++#else
+   obj.Set("pty", Napi::String::New(env, ptsname(master)));
++#endif
+ 
+   return obj;
+ }
+@@ -745,6 +774,13 @@ pty_getproc(int fd) {
+   return strdup(kp.kp_proc.p_comm);
+ }
+ 
++#elif defined(__QNXNTO__)
++
++static char *
++pty_getproc(int fd, char *) {
++  return bb10_pty::ForegroundProcess(fd);
++}
++
+ #else
+ 
+ static char *

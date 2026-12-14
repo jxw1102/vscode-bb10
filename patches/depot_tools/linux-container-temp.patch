@@ -1,0 +1,24 @@
+diff --git a/gclient.py b/gclient.py
+index dac8d4b..5e8818c 100755
+--- a/gclient.py
++++ b/gclient.py
+@@ -1008,6 +1008,8 @@ class Dependency(gclient_utils.WorkItem, DependencySettings):
+                 continue
+ 
+             if dep_type == "cipd":
++                if self.get_custom_deps(name, name) is None:
++                    continue
+                 # TODO(b/345321320): Remove when non_git_sources are properly supported.
+                 if gclient_utils.IsEnvCog() and (
+                     not condition or "non_git_source" not in condition
+@@ -4209,7 +4211,9 @@ class GcsDependency(Dependency):
+         # Decompress .xz once into a temporary uncompressed tar file so that
+         # tar.getnames() and tar.extractall() do not decompress the stream
+         # twice.
+-        with tempfile.TemporaryFile(dir=self.output_dir) as tmp_tar:
++        # Keep the decompressed temporary file inside the Linux container.
++        # The Docker macOS bind mount can lose reads from unnamed files.
++        with tempfile.TemporaryFile() as tmp_tar:
+             with lzma.open(self.artifact_output_file, "rb") as xz_file:
+                 shutil.copyfileobj(xz_file, tmp_tar, 1024 * 1024)
+             tmp_tar.seek(0)

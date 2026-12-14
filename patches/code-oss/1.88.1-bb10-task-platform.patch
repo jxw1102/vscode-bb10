@@ -1,0 +1,122 @@
+diff --git a/src/vs/workbench/contrib/tasks/common/jsonSchemaCommon.ts b/src/vs/workbench/contrib/tasks/common/jsonSchemaCommon.ts
+index 9cae427..9801774 100644
+--- a/src/vs/workbench/contrib/tasks/common/jsonSchemaCommon.ts
++++ b/src/vs/workbench/contrib/tasks/common/jsonSchemaCommon.ts
+@@ -164,6 +164,22 @@ const schema: IJSONSchema = {
+ 						}
+ 					]
+ 				},
++				qnx: {
++					anyOf: [
++						{
++							$ref: '#/definitions/commandConfiguration',
++							description: nls.localize('JsonSchema.tasks.qnx', 'QNX specific command configuration')
++						},
++						{
++							properties: {
++								problemMatcher: {
++									$ref: '#/definitions/problemMatcherType',
++									description: nls.localize('JsonSchema.tasks.matchers', 'The problem matcher(s) to use. Can either be a string or a problem matcher definition or an array of strings and problem matchers.')
++								}
++							}
++						}
++					]
++				},
+ 				suppressTaskName: {
+ 					type: 'boolean',
+ 					description: nls.localize('JsonSchema.tasks.suppressTaskName', 'Controls whether the task name is added as an argument to the command. If omitted the globally defined value is used.'),
+diff --git a/src/vs/workbench/contrib/tasks/common/jsonSchema_v1.ts b/src/vs/workbench/contrib/tasks/common/jsonSchema_v1.ts
+index de1ff52..2d60822 100644
+--- a/src/vs/workbench/contrib/tasks/common/jsonSchema_v1.ts
++++ b/src/vs/workbench/contrib/tasks/common/jsonSchema_v1.ts
+@@ -45,6 +45,10 @@ const schema: IJSONSchema = {
+ 						linux: {
+ 							$ref: '#/definitions/taskRunnerConfiguration',
+ 							description: nls.localize('JsonSchema.linux', 'Linux specific command configuration')
++						},
++						qnx: {
++							$ref: '#/definitions/taskRunnerConfiguration',
++							description: nls.localize('JsonSchema.qnx', 'QNX specific command configuration')
+ 						}
+ 					}
+ 				},
+diff --git a/src/vs/workbench/contrib/tasks/common/jsonSchema_v2.ts b/src/vs/workbench/contrib/tasks/common/jsonSchema_v2.ts
+index 4d90798..a0fba76 100644
+--- a/src/vs/workbench/contrib/tasks/common/jsonSchema_v2.ts
++++ b/src/vs/workbench/contrib/tasks/common/jsonSchema_v2.ts
+@@ -599,6 +599,10 @@ const schema: IJSONSchema = {
+ 						linux: {
+ 							'$ref': '#/definitions/osSpecificTaskRunnerConfiguration',
+ 							'description': nls.localize('JsonSchema.linux', 'Linux specific command configuration')
++						},
++						qnx: {
++							'$ref': '#/definitions/osSpecificTaskRunnerConfiguration',
++							'description': nls.localize('JsonSchema.qnx', 'QNX specific command configuration')
+ 						}
+ 					}
+ 				},
+diff --git a/src/vs/workbench/contrib/tasks/common/taskConfiguration.ts b/src/vs/workbench/contrib/tasks/common/taskConfiguration.ts
+index 511383f..10d3aa9 100644
+--- a/src/vs/workbench/contrib/tasks/common/taskConfiguration.ts
++++ b/src/vs/workbench/contrib/tasks/common/taskConfiguration.ts
+@@ -278,6 +278,7 @@ export interface ICommandProperties extends IBaseCommandProperties {
+ 	 * linux specific command properties
+ 	 */
+ 	linux?: IBaseCommandProperties;
++	qnx?: IBaseCommandProperties;
+ }
+ 
+ export interface IGroupKind {
+@@ -535,6 +536,7 @@ export interface IExternalTaskRunnerConfiguration extends IBaseTaskRunnerConfigu
+ 	 * Linux specific task configuration
+ 	 */
+ 	linux?: IBaseTaskRunnerConfiguration;
++	qnx?: IBaseTaskRunnerConfiguration;
+ }
+ 
+ enum ProblemMatcherKind {
+@@ -970,6 +972,7 @@ namespace CommandConfiguration {
+ 		windows?: IBaseCommandConfigurationShape;
+ 		osx?: IBaseCommandConfigurationShape;
+ 		linux?: IBaseCommandConfigurationShape;
++		qnx?: IBaseCommandConfigurationShape;
+ 	}
+ 
+ 	const properties: IMetaData<Tasks.ICommandConfiguration, any>[] = [
+@@ -988,6 +991,8 @@ namespace CommandConfiguration {
+ 			osConfig = fromBase(config.osx, context);
+ 		} else if (config.linux && context.platform === Platform.Linux) {
+ 			osConfig = fromBase(config.linux, context);
++		} else if (config.qnx && context.platform === Platform.QNX) {
++			osConfig = fromBase(config.qnx, context);
+ 		}
+ 		if (osConfig) {
+ 			result = assignProperties(result, osConfig, context.schemaVersion === Tasks.JsonSchemaVersion.V2_0_0);
+@@ -1172,6 +1177,8 @@ export namespace ProblemMatcherConverter {
+ 			result = from(external.osx.problemMatcher, context);
+ 		} else if (external.linux && external.linux.problemMatcher && context.platform === Platform.Linux) {
+ 			result = from(external.linux.problemMatcher, context);
++		} else if (external.qnx?.problemMatcher && context.platform === Platform.QNX) {
++			result = from(external.qnx.problemMatcher, context);
+ 		} else if (external.problemMatcher) {
+ 			result = from(external.problemMatcher, context);
+ 		}
+@@ -1839,6 +1846,8 @@ namespace Globals {
+ 			osGlobals = fromBase(config.osx, context);
+ 		} else if (config.linux && context.platform === Platform.Linux) {
+ 			osGlobals = fromBase(config.linux, context);
++		} else if (config.qnx && context.platform === Platform.QNX) {
++			osGlobals = fromBase(config.qnx, context);
+ 		}
+ 		if (osGlobals) {
+ 			result = Globals.assignProperties(result, osGlobals);
+@@ -2083,6 +2092,9 @@ class ConfigurationParser {
+ 		} else if (fileConfig.linux && context.platform === Platform.Linux) {
+ 			globalTasks = TaskParser.from(fileConfig.linux.tasks, globals, context, source).custom;
+ 			externalGlobalTasks = fileConfig.linux.tasks;
++		} else if (fileConfig.qnx && context.platform === Platform.QNX) {
++			globalTasks = TaskParser.from(fileConfig.qnx.tasks, globals, context, source).custom;
++			externalGlobalTasks = fileConfig.qnx.tasks;
+ 		}
+ 		if (context.schemaVersion === Tasks.JsonSchemaVersion.V2_0_0 && globalTasks && globalTasks.length > 0 && externalGlobalTasks && externalGlobalTasks.length > 0) {
+ 			const taskContent: string[] = [];

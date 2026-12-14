@@ -1,0 +1,104 @@
+diff --git a/chrome/common/BUILD.gn b/chrome/common/BUILD.gn
+index 88cc949416..dd2d167c60 100644
+--- a/chrome/common/BUILD.gn
++++ b/chrome/common/BUILD.gn
+@@ -672,7 +672,7 @@ static_library("constants") {
+       "//chromeos/startup",
+     ]
+     public_deps += [ "//chromeos/crosapi/mojom" ]
+-  } else if (is_linux || is_chromeos) {
++  } else if (is_linux || is_chromeos || is_qnx) {
+     sources += [ "chrome_paths_linux.cc" ]
+     deps += [ ":channel_info" ]
+   }
+diff --git a/chrome/common/chrome_paths_linux.cc b/chrome/common/chrome_paths_linux.cc
+index 62da648c6a..9e7332a2a6 100644
+--- a/chrome/common/chrome_paths_linux.cc
++++ b/chrome/common/chrome_paths_linux.cc
+@@ -27,6 +27,21 @@ using base::nix::kXdgConfigHomeEnvVar;
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_QNX)
++const char kDownloadsDir[] = "downloads";
++
++bool GetSharedQnxUserDirectory(const char* directory, base::FilePath* result) {
++  base::FilePath home;
++  if (!base::PathService::Get(base::DIR_HOME, &home) || !home.IsAbsolute())
++    return false;
++
++  // BlackBerry 10 puts the private data and shared folders next to each other.
++  *result = home.BaseName().value() == "data"
++                ? home.DirName().Append("shared").Append(directory)
++                : home.Append(directory);
++  return true;
++}
++#else
+ const char kDownloadsDir[] = "Downloads";
+ const char kMusicDir[] = "Music";
+ const char kPicturesDir[] = "Pictures";
+@@ -58,6 +73,8 @@ bool GetUserMediaDirectory(const std::string& xdg_name,
+ #endif
+ }
+ 
++#endif  // BUILDFLAG(IS_QNX)
++
+ }  // namespace
+ 
+ // This returns <config-home>/<product>, where
+@@ -129,8 +146,12 @@ void GetUserCacheDirectory(const base::FilePath& profile_dir,
+ }
+ 
+ bool GetUserDocumentsDirectory(base::FilePath* result) {
++#if BUILDFLAG(IS_QNX)
++  return GetSharedQnxUserDirectory("documents", result);
++#else
+   *result = GetXDGUserDirectory("DOCUMENTS", "Documents");
+   return true;
++#endif
+ }
+ 
+ bool GetUserDownloadsDirectorySafe(base::FilePath* result) {
+@@ -141,26 +162,42 @@ bool GetUserDownloadsDirectorySafe(base::FilePath* result) {
+ }
+ 
+ bool GetUserDownloadsDirectory(base::FilePath* result) {
++#if BUILDFLAG(IS_QNX)
++  return GetSharedQnxUserDirectory(kDownloadsDir, result);
++#else
+   *result = GetXDGUserDirectory("DOWNLOAD", kDownloadsDir);
+   return true;
++#endif
+ }
+ 
+ // We respect the user's preferred pictures location, unless it is
+ // ~ or their desktop directory, in which case we default to ~/Music.
+ bool GetUserMusicDirectory(base::FilePath* result) {
++#if BUILDFLAG(IS_QNX)
++  return GetSharedQnxUserDirectory("music", result);
++#else
+   return GetUserMediaDirectory("MUSIC", kMusicDir, result);
++#endif
+ }
+ 
+ // We respect the user's preferred pictures location, unless it is
+ // ~ or their desktop directory, in which case we default to ~/Pictures.
+ bool GetUserPicturesDirectory(base::FilePath* result) {
++#if BUILDFLAG(IS_QNX)
++  return GetSharedQnxUserDirectory("photos", result);
++#else
+   return GetUserMediaDirectory("PICTURES", kPicturesDir, result);
++#endif
+ }
+ 
+ // We respect the user's preferred pictures location, unless it is
+ // ~ or their desktop directory, in which case we default to ~/Videos.
+ bool GetUserVideosDirectory(base::FilePath* result) {
++#if BUILDFLAG(IS_QNX)
++  return GetSharedQnxUserDirectory("videos", result);
++#else
+   return GetUserMediaDirectory("VIDEOS", kVideosDir, result);
++#endif
+ }
+ 
+ bool ProcessNeedsProfileDir(const std::string& process_type) {

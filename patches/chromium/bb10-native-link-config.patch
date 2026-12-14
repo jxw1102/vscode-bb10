@@ -1,0 +1,23 @@
+diff --git a/build/config/BUILD.gn b/build/config/BUILD.gn
+index 6471a99418..1c02547f61 100644
+--- a/build/config/BUILD.gn
++++ b/build/config/BUILD.gn
+@@ -215,6 +215,8 @@ config("default_libs") {
+     # Targets should choose to explicitly link frameworks they require. Since
+     # linking can have run-time side effects, nothing should be listed here.
+     libs = []
++  } else if (is_qnx) {
++    libs = [ "atomic" ]
+   } else if (is_linux || is_chromeos) {
+     libs = [
+       "dl",
+diff --git a/content/public/common/zygote/features.gni b/content/public/common/zygote/features.gni
+index 5f8775d578..c55079e145 100644
+--- a/content/public/common/zygote/features.gni
++++ b/content/public/common/zygote/features.gni
+@@ -2,4 +2,4 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
+-use_zygote = is_posix && !is_android && !is_apple
++use_zygote = is_posix && !is_android && !is_apple && !is_qnx

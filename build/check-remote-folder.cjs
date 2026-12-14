@@ -1,0 +1,84 @@
+// Host-side integration test. Start the matching server in an isolated profile
+// and use a temporary authority to exercise the editor's remote protocol.
+const vscode = require('vscode');
+const fs = require('node:fs');
+const cp = require('node:child_process');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const os = require('node:os');
+let agent;
+exports.activate = context => {
+  const product = JSON.parse(fs.readFileSync(path.join(vscode.env.appRoot,'product.json')));
+  const server = path.join(os.homedir(),product.serverDataFolderName,'bin',product.commit,'bin',product.serverApplicationName);
+  const root = path.dirname(vscode.env.appRoot);
+  const state = path.join(root,'server');
+  fs.mkdirSync(state,{recursive:true});
+  context.subscriptions.push(vscode.workspace.registerRemoteAuthorityResolver('bbtest',{
+    resolve: () => new Promise((resolve,reject) => {
+      const token = crypto.randomBytes(32).toString('hex');
+      const file = path.join(state,'connection');
+      fs.writeFileSync(file,token,{mode:0o600});
+      const env = {...process.env};
+      for (const key of Object.keys(env)) {
+        if (key.startsWith('VSCODE_') || key.startsWith('ELECTRON_')) delete env[key];
+      }
+      agent = cp.spawn(server,['--start-server','--host=127.0.0.1','--port=0','--server-data-dir',state,
+        '--connection-token-file',file,'--telemetry-level','off','--enable-remote-auto-shutdown','--accept-server-license-terms'],
+        {env,cwd:root,stdio:['ignore','pipe','pipe']});
+      agent.on('error',reject);
+      agent.on('exit',code=>reject(new Error('Server exited '+code)));
+      let data='';
+      agent.stdout.on('data',chunk=>{
+        data+=chunk;
+        const match = data.match(/Extension host agent listening on (\d+)/);
+        if (match) resolve(new vscode.ResolvedAuthority('127.0.0.1',Number(match[1]),token));
+      });
+    })
+  }));
+};
+exports.deactivate = () => { if(agent) agent.kill(); };
+exports.run = async () => {
+  const dir = vscode.workspace.workspaceFolders.find(f => f.uri.path.endsWith('/folder')).uri;
+  console.log("REMOTE_TEST: workspace",dir.toString(),vscode.env.remoteName);
+  assert.equal(dir.scheme,'vscode-remote');
+  assert.equal(dir.authority,process.env.BB10_TEST_AUTHORITY || 'bbtest+mac');
+  if (process.env.BB10_TEST_AUTHORITY) {
+    assert.equal(vscode.env.remoteName, 'ssh-remote');
+    assert.equal(process.env.BB10_TEST_SERVER, undefined, 'UI must run locally');
+    assert(vscode.extensions.getExtension('jeanp413.open-remote-ssh').isActive);
+  }
+  const file = vscode.Uri.joinPath(dir,'example.js');
+  const doc = await vscode.workspace.openTextDocument(file);
+  assert.match(doc.getText(),/Mac fixture/);
+  const editor = await vscode.window.showTextDocument(doc);
+  assert(await editor.edit(edit=>edit.insert(new vscode.Position(0,0),'// Saved remotely\n')));
+  assert(await doc.save());
+  const saved = await vscode.workspace.fs.readFile(file);
+  assert(Buffer.from(saved).toString().startsWith('// Saved remotely'));
+  assert.equal((await vscode.workspace.findFiles('**/example.js')).length,1);
+  console.log('REMOTE_TEST: opened, edited, saved, re-read and searched the server folder');
+  if (process.env.BB10_TEST_SERVER_NODE) {
+    await require('./debug.cjs').check(dir,process.env.BB10_TEST_SERVER_NODE);
+    console.log('REMOTE_TEST: paused, inspected a local, stepped and watched the result on SSH host');
+  }
+  const terminal = vscode.window.createTerminal({name:'remote-check',cwd:dir,shellPath:'/bin/sh'});
+  try {
+    // Both sides use one Mac. Only the SSH server injects this marker.
+    const check = process.env.BB10_TEST_AUTHORITY ? 'test "$BB10_TEST_SERVER" = loopback && ' : '';
+    const pid = await Promise.race([terminal.processId,new Promise(resolve=>setTimeout(resolve,10000))]);
+    assert(pid,'Remote terminal did not start');
+    terminal.sendText(check + 'git status --short > result.txt || echo failed > result.txt');
+    const result = vscode.Uri.joinPath(dir,'result.txt');
+    for(let i=0;i<60;i++){
+      await new Promise(resolve=>setTimeout(resolve,500));
+      const text = await vscode.workspace.fs.readFile(result).then(b=>Buffer.from(b).toString(),()=> '');
+      assert(!text.includes('failed'),'Terminal did not run in the SSH environment or Git failed');
+      if(text.includes('M example.js')) {
+        console.log('REMOTE_TEST: terminal ran git status and detected saved edit');
+        return;
+      }
+    }
+    throw new Error('Remote terminal did not report the Git edit');
+  } finally {terminal.dispose();}
+};

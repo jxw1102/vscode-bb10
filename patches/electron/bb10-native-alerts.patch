@@ -1,0 +1,442 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -539,7 +539,9 @@
+   if (is_qnx) {
+     libs += [ "bps" ]
+     sources += [
++      "shell/browser/browser_qnx.cc",
+       "shell/browser/ui/file_dialog_qnx.cc",
++      "shell/browser/ui/message_box_qnx.cc",
+       "shell/common/application_info_qnx.cc",
+       "shell/common/platform_util_qnx.cc",
+     ]
+diff --git a/shell/browser/browser.cc b/shell/browser/browser.cc
+--- a/shell/browser/browser.cc
++++ b/shell/browser/browser.cc
+@@ -67,7 +67,7 @@
+   return ElectronBrowserMainParts::Get()->browser();
+ }
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_QNX)
+ void Browser::Focus(gin::Arguments* args) {
+   // Focus on the first visible window.
+   for (auto* const window : WindowList::GetWindows()) {
+diff --git a/shell/browser/browser_qnx.cc b/shell/browser/browser_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/browser_qnx.cc
+@@ -0,0 +1,85 @@
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/browser.h"
++
++#include <bps/bps.h>
++#include <bps/navigator.h>
++
++#include <utility>
++
++#include "base/files/file_util.h"
++#include "base/functional/callback_helpers.h"
++#include "shell/browser/ui/message_box.h"
++#include "shell/common/application_info.h"
++#include "shell/common/thread_restrictions.h"
++#include "ui/gfx/image/image.h"
++
++namespace electron {
++
++bool Browser::SetBadgeCount(absl::optional<int> count) {
++  if (bps_initialize() != BPS_SUCCESS)
++    return false;
++  const int value = count.value_or(0);
++  const int result = value > 0 ? navigator_set_badge(NAVIGATOR_BADGE_SPLAT)
++                               : navigator_clear_badge();
++  bps_shutdown();
++  if (result != BPS_SUCCESS)
++    return false;
++
++  // Navigator displays an indicator. Electron still reports the count.
++  badge_count_ = value > 0 ? value : 0;
++  return true;
++}
++
++std::string Browser::GetExecutableFileVersion() const {
++  return GetApplicationVersion();
++}
++
++std::string Browser::GetExecutableFileProductName() const {
++  return GetApplicationName();
++}
++
++void Browser::SetAboutPanelOptions(base::Value::Dict options) {
++  about_panel_options_ = std::move(options);
++}
++
++void Browser::ShowAboutPanel() {
++  MessageBoxSettings settings;
++  settings.type = MessageBoxType::kInformation;
++  const auto& options = about_panel_options_;
++  const auto* name = options.FindString("applicationName");
++  settings.title = name ? *name : GetName();
++  const auto* version = options.FindString("applicationVersion");
++  settings.message = version ? *version : GetVersion();
++
++  const auto append_detail = [&settings](const std::string& line) {
++    if (line.empty())
++      return;
++    if (!settings.detail.empty())
++      settings.detail.append("\n");
++    settings.detail.append(line);
++  };
++  if (const auto* copyright = options.FindString("copyright"))
++    append_detail(*copyright);
++  if (const auto* authors = options.FindList("authors")) {
++    for (const auto& author : *authors) {
++      if (author.is_string())
++        append_detail(author.GetString());
++    }
++  }
++  if (const auto* website = options.FindString("website"))
++    append_detail(*website);
++
++  if (const auto* icon_path = options.FindString("iconPath")) {
++    ScopedAllowBlockingForElectron allow_blocking;
++    const auto icon =
++        base::ReadFileToBytes(base::FilePath::FromUTF8Unsafe(*icon_path));
++    if (icon)
++      settings.icon = gfx::Image::CreateFrom1xPNGBytes(icon->data(), icon->size())
++                          .AsImageSkia();
++  }
++  ShowMessageBox(settings, base::DoNothing());
++}
++
++}  // namespace electron
+diff --git a/shell/browser/ui/message_box_qnx.cc b/shell/browser/ui/message_box_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/ui/message_box_qnx.cc
+@@ -0,0 +1,322 @@
++// Copyright 2026 The Electron Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/ui/message_box.h"
++
++#include <bps/bps.h>
++#include <bps/dialog.h>
++#include <errno.h>
++
++#include <atomic>
++#include <memory>
++#include <utility>
++
++#include "base/containers/flat_map.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_temp_dir.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/logging.h"
++#include "base/memory/ref_counted.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/no_destructor.h"
++#include "base/scoped_generic.h"
++#include "base/scoped_observation.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/thread_pool.h"
++#include "shell/browser/native_window.h"
++#include "shell/browser/native_window_observer.h"
++#include "shell/browser/window_list.h"
++#include "shell/common/thread_restrictions.h"
++#include "ui/gfx/image/image.h"
++#include "ui/ozone/platform/qnx_screen/qnx_screen_window.h"
++#include "ui/ozone/platform/qnx_screen/qnx_screen_window_manager.h"
++
++namespace electron {
++
++MessageBoxSettings::MessageBoxSettings() : default_id(0), cancel_id(0) {}
++MessageBoxSettings::MessageBoxSettings(const MessageBoxSettings&) = default;
++MessageBoxSettings::~MessageBoxSettings() = default;
++
++namespace {
++
++using Cancellation = base::RefCountedData<std::atomic_bool>;
++
++struct AlertRequest {
++  std::string group;
++  std::string title;
++  std::string message;
++  std::vector<std::string> buttons;
++  int default_id;
++  int cancel_id;
++  std::string checkbox_label;
++  bool checkbox_checked;
++  scoped_refptr<base::RefCountedMemory> icon;
++};
++
++struct AlertResult {
++  int response;
++  bool checkbox_checked;
++};
++
++class ScopedDialogChannel {
++ public:
++  ScopedDialogChannel() {
++    if (bps_initialize() != BPS_SUCCESS)
++      return;
++    initialized_ = true;
++    previous_ = bps_channel_get_active();
++    // In particular, synchronous dialogs must not drain Electron's Screen
++    // and Navigator events while waiting for an alert response.
++    int channel = -1;
++    if (bps_channel_create(&channel, 0) != BPS_SUCCESS)
++      return;
++    channel_ = channel;
++    if (bps_channel_set_active(channel_) == BPS_SUCCESS)
++      subscribed_ = dialog_request_events(0) == BPS_SUCCESS;
++  }
++
++  ScopedDialogChannel(const ScopedDialogChannel&) = delete;
++  ScopedDialogChannel& operator=(const ScopedDialogChannel&) = delete;
++
++  ~ScopedDialogChannel() {
++    if (!initialized_)
++      return;
++    if (subscribed_)
++      dialog_stop_events(0);
++    if (channel_ >= 0) {
++      bps_channel_set_active(previous_);
++      bps_channel_destroy(channel_);
++    }
++    bps_shutdown();
++  }
++
++  bool subscribed() const { return subscribed_; }
++
++ private:
++  int previous_ = -1;
++  int channel_ = -1;
++  bool initialized_ = false;
++  bool subscribed_ = false;
++};
++
++struct AlertTraits {
++  static dialog_instance_t InvalidValue() { return nullptr; }
++  static void Free(dialog_instance_t dialog) { dialog_destroy(dialog); }
++};
++
++class PendingAlert final : public NativeWindowObserver {
++ public:
++  PendingAlert(NativeWindow* parent, scoped_refptr<Cancellation> cancellation)
++      : cancellation_(std::move(cancellation)) {
++    if (parent)
++      observation_.Observe(parent);
++  }
++
++  void OnWindowClosed() override {
++    observation_.Reset();
++    cancellation_->data.store(true, std::memory_order_relaxed);
++  }
++
++ private:
++  scoped_refptr<Cancellation> cancellation_;
++  base::ScopedObservation<NativeWindow, NativeWindowObserver> observation_{this};
++};
++
++base::flat_map<int, scoped_refptr<Cancellation>>& CancellableAlerts() {
++  static base::NoDestructor<base::flat_map<int, scoped_refptr<Cancellation>>> alerts;
++  return *alerts;
++}
++
++NativeWindow* DialogParent(NativeWindow* parent) {
++  if (parent)
++    return parent;
++  const auto windows = WindowList::GetWindows();
++  return windows.empty() ? nullptr : windows.back();
++}
++
++AlertRequest MakeRequest(const MessageBoxSettings& settings,
++                         NativeWindow* parent) {
++  std::string group;
++  if (auto* manager = ui::GetQnxScreenWindowManager()) {
++    auto* window = parent ? manager->GetWindow(parent->GetAcceleratedWidget())
++                          : manager->GetLastAddedWindow();
++    if (window)
++      group = window->group_name();
++  }
++  std::string message = settings.message;
++  if (!settings.detail.empty()) {
++    if (!message.empty())
++      message.append("\n\n");
++    message.append(settings.detail);
++  }
++  auto buttons = settings.buttons;
++  if (buttons.empty())
++    buttons.emplace_back(DIALOG_OK_LABEL);
++  scoped_refptr<base::RefCountedMemory> icon;
++  if (!settings.icon.isNull())
++    icon = gfx::Image(settings.icon).As1xPNGBytes();
++  return {std::move(group), settings.title, std::move(message),
++          std::move(buttons), settings.default_id, settings.cancel_id,
++          settings.checkbox_label, settings.checkbox_checked, std::move(icon)};
++}
++
++bool ConfigureAlert(dialog_instance_t dialog, const AlertRequest& request) {
++  if ((!request.group.empty() &&
++       dialog_set_group_id(dialog, request.group.c_str()) != BPS_SUCCESS) ||
++      dialog_set_title_text(dialog, request.title.c_str()) != BPS_SUCCESS ||
++      dialog_set_alert_message_text(dialog, request.message.c_str()) != BPS_SUCCESS) {
++    return false;
++  }
++  for (const auto& button : request.buttons) {
++    if (dialog_add_button(dialog, button.c_str(), true, nullptr, true) != BPS_SUCCESS)
++      return false;
++  }
++  if (request.default_id >= 0 &&
++      static_cast<size_t>(request.default_id) < request.buttons.size() &&
++      dialog_set_default_button_index(dialog, request.default_id) != BPS_SUCCESS) {
++    return false;
++  }
++  return request.checkbox_label.empty() ||
++         (dialog_set_alert_checkbox_label(dialog, request.checkbox_label.c_str()) ==
++              BPS_SUCCESS &&
++          dialog_set_alert_checkbox_enabled(dialog, true) == BPS_SUCCESS &&
++          dialog_set_alert_checkbox_checked(dialog, request.checkbox_checked) ==
++              BPS_SUCCESS);
++}
++
++AlertResult RunAlert(AlertRequest request, scoped_refptr<Cancellation> cancel) {
++  const AlertResult fallback{request.cancel_id, request.checkbox_checked};
++  if (cancel && cancel->data.load(std::memory_order_relaxed))
++    return fallback;
++
++  base::ScopedTempDir icon_directory;
++  ScopedDialogChannel channel;
++  dialog_instance_t instance = nullptr;
++  if (!channel.subscribed() || dialog_create_alert(&instance) != BPS_SUCCESS) {
++    PLOG(WARNING) << "Could not create BB10 alert";
++    return fallback;
++  }
++  base::ScopedGeneric<dialog_instance_t, AlertTraits> alert(instance);
++  if (!ConfigureAlert(instance, request)) {
++    PLOG(WARNING) << "Could not configure BB10 alert";
++    return fallback;
++  }
++  if (request.icon && request.icon->size() != 0) {
++    bool icon_set = false;
++    if (icon_directory.CreateUniqueTempDir()) {
++      const auto icon_path = icon_directory.GetPath().Append("alert.png");
++      icon_set = base::WriteFile(
++                     icon_path,
++                     base::span(request.icon->front(), request.icon->size())) &&
++                 dialog_set_alert_icon(instance, icon_path.value().c_str()) ==
++                     BPS_SUCCESS;
++    }
++    if (!icon_set)
++      PLOG(WARNING) << "Could not set BB10 alert icon";
++  }
++  if (dialog_show(instance) != BPS_SUCCESS) {
++    PLOG(WARNING) << "Could not show BB10 alert";
++    return fallback;
++  }
++
++  for (;;) {
++    if (cancel && cancel->data.load(std::memory_order_relaxed)) {
++      dialog_cancel(instance);
++      return fallback;
++    }
++    bps_event_t* event = nullptr;
++    // Wake periodically only while an asynchronous dialog can be cancelled.
++    if (bps_get_event(&event, cancel ? 100 : -1) != BPS_SUCCESS) {
++      if (errno == EINTR)
++        continue;
++      PLOG(WARNING) << "Could not read BB10 alert response";
++      return fallback;
++    }
++    if (!event || bps_event_get_domain(event) != dialog_get_domain() ||
++        bps_event_get_code(event) != DIALOG_RESPONSE ||
++        dialog_event_get_dialog_instance(event) != instance) {
++      continue;
++    }
++    if (dialog_event_get_error(event) ||
++        (cancel && cancel->data.load(std::memory_order_relaxed))) {
++      return fallback;
++    }
++    const int selected = dialog_event_get_selected_index(event);
++    const bool checked = !request.checkbox_label.empty() &&
++                         dialog_event_get_alert_checkbox_checked(event);
++    const int response =
++        selected >= 0 && static_cast<size_t>(selected) < request.buttons.size()
++            ? selected
++            : request.cancel_id;
++    return {response, checked};
++  }
++}
++
++}  // namespace
++
++int ShowMessageBoxSync(const MessageBoxSettings& settings) {
++  ScopedAllowBlockingForElectron allow_blocking;
++  return RunAlert(MakeRequest(settings, DialogParent(settings.parent_window)),
++                  nullptr).response;
++}
++
++void ShowMessageBox(const MessageBoxSettings& settings,
++                    MessageBoxCallback callback) {
++  auto* parent = DialogParent(settings.parent_window);
++  auto cancel = base::MakeRefCounted<Cancellation>();
++  const absl::optional<int> id = settings.id;
++  if (id) {
++    CloseMessageBox(*id);
++    CancellableAlerts()[*id] = cancel;
++  }
++  auto callbacks = base::SplitOnceCallback(std::move(callback));
++  const bool posted = base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE,
++                  base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++      base::BindOnce(&RunAlert, MakeRequest(settings, parent), cancel),
++      base::BindOnce(
++          [](absl::optional<int> id, scoped_refptr<Cancellation> cancel,
++             std::unique_ptr<PendingAlert> observation,
++             MessageBoxCallback callback, AlertResult result) {
++            if (id) {
++              auto& alerts = CancellableAlerts();
++              auto it = alerts.find(*id);
++              if (it != alerts.end() && it->second == cancel)
++                alerts.erase(it);
++            }
++            observation.reset();
++            std::move(callback).Run(result.response, result.checkbox_checked);
++          },
++          id, cancel, std::make_unique<PendingAlert>(parent, cancel),
++          std::move(callbacks.first)));
++  if (!posted) {
++    if (id)
++      CancellableAlerts().erase(*id);
++    std::move(callbacks.second).Run(settings.cancel_id,
++                                    settings.checkbox_checked);
++  }
++}
++
++void CloseMessageBox(int id) {
++  auto& alerts = CancellableAlerts();
++  if (auto it = alerts.find(id); it != alerts.end())
++    it->second->data.store(true, std::memory_order_relaxed);
++}
++
++void ShowErrorBox(const std::u16string& title, const std::u16string& content) {
++  if (!ui::GetQnxScreenWindowManager()) {
++    LOG(ERROR) << base::UTF16ToUTF8(title) << ": " << base::UTF16ToUTF8(content);
++    return;
++  }
++  MessageBoxSettings settings;
++  settings.type = MessageBoxType::kError;
++  settings.title = base::UTF16ToUTF8(title);
++  settings.message = base::UTF16ToUTF8(content);
++  settings.default_id = 0;
++  settings.cancel_id = 0;
++  ShowMessageBoxSync(settings);
++}
++
++}  // namespace electron

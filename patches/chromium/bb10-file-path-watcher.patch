@@ -1,0 +1,165 @@
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1016,7 +1016,7 @@
+     sources += [ "threading/platform_thread_cros.cc" ]
+   }
+ 
+-  if (is_linux || is_chromeos || is_android) {
++  if (is_linux || is_chromeos || is_android || is_qnx) {
+     sources += [
+       "files/file_path_watcher_inotify.cc",
+       "files/file_path_watcher_inotify.h",
+diff --git a/base/files/file_path_watcher_inotify.cc b/base/files/file_path_watcher_inotify.cc
+--- a/base/files/file_path_watcher_inotify.cc
++++ b/base/files/file_path_watcher_inotify.cc
+@@ -5,6 +5,7 @@
+ #include "base/files/file_path_watcher.h"
+ 
+ #include <errno.h>
++#include <fcntl.h>
+ #include <poll.h>
+ #include <stddef.h>
+ #include <string.h>
+@@ -50,9 +51,10 @@
+ 
+ #if !BUILDFLAG(IS_FUCHSIA)
+ 
+-// The /proc path to max_user_watches.
++#if !BUILDFLAG(IS_QNX)
+ constexpr char kInotifyMaxUserWatchesPath[] =
+     "/proc/sys/fs/inotify/max_user_watches";
++#endif
+ 
+ // This is a soft limit. If there are more than |kExpectedFilePathWatches|
+ // FilePathWatchers for a user, than they might affect each other's inotify
+@@ -64,6 +66,24 @@
+ constexpr size_t kDefaultInotifyMaxUserWatches = 8192u;
+ 
+ #endif  // !BUILDFLAG(IS_FUCHSIA)
++
++int OpenInotify() {
++  const int fd = inotify_init();
++#if BUILDFLAG(IS_QNX)
++  if (fd < 0)
++    return fd;
++
++  const int flags = fcntl(fd, F_GETFL);
++  if (flags == -1 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) == -1 ||
++      fcntl(fd, F_SETFD, FD_CLOEXEC) == -1) {
++    const int saved_errno = errno;
++    close(fd);
++    errno = saved_errno;
++    return -1;
++  }
++#endif
++  return fd;
++}
+ 
+ class FilePathWatcherImpl;
+ class InotifyReader;
+@@ -274,12 +294,23 @@
+ 
+   while (true) {
+     // Wait until some inotify events are available.
+-    int poll_result = HANDLE_EINTR(poll(fdarray.data(), fdarray.size(), -1));
++#if BUILDFLAG(IS_QNX)
++    // BlackBerry 10 poll can miss inotify readiness. Recheck the
++    // nonblocking descriptor after each timeout.
++    constexpr int kPollTimeoutMs = 500;
++#else
++    constexpr int kPollTimeoutMs = -1;
++#endif
++    const int poll_result =
++        HANDLE_EINTR(poll(fdarray.data(), fdarray.size(), kPollTimeoutMs));
+     if (poll_result < 0) {
+       DPLOG(WARNING) << "poll failed";
+       return;
+     }
+ 
++#if BUILDFLAG(IS_QNX)
++    alignas(inotify_event) std::array<char, 4096> buffer;
++#else
+     // Adjust buffer size to current event queue size.
+     int buffer_size;
+     int ioctl_result = HANDLE_EINTR(ioctl(inotify_fd_, FIONREAD, &buffer_size));
+@@ -290,10 +321,15 @@
+     }
+ 
+     std::vector<char> buffer(static_cast<size_t>(buffer_size));
+-
+-    ssize_t bytes_read = HANDLE_EINTR(
+-        read(inotify_fd_, buffer.data(), static_cast<size_t>(buffer_size)));
+-
++#endif
++
++    const ssize_t bytes_read =
++        HANDLE_EINTR(read(inotify_fd_, buffer.data(), buffer.size()));
++
++#if BUILDFLAG(IS_QNX)
++    if (bytes_read < 0 && errno == EAGAIN)
++      continue;
++#endif
+     if (bytes_read < 0) {
+       DPLOG(WARNING) << "read from inotify fd failed";
+       return;
+@@ -310,7 +346,7 @@
+ }
+ 
+ InotifyReader::InotifyReader()
+-    : inotify_fd_(inotify_init()), thread_delegate_(inotify_fd_) {
++    : inotify_fd_(OpenInotify()), thread_delegate_(inotify_fd_) {
+   if (inotify_fd_ < 0) {
+     PLOG(ERROR) << "inotify_init() failed";
+     return;
+@@ -814,6 +850,10 @@
+   // Fuchsia has no limit on the number of watches.
+   return std::numeric_limits<int>::max();
+ #else
++#if BUILDFLAG(IS_QNX)
++  constexpr size_t max =
++      kDefaultInotifyMaxUserWatches / kExpectedFilePathWatchers;
++#else
+   static const size_t max = []() {
+     size_t max_number_of_inotify_watches = 0u;
+ 
+@@ -825,6 +865,7 @@
+ 
+     return max_number_of_inotify_watches / kExpectedFilePathWatchers;
+   }();
++#endif
+   return g_override_max_inotify_watches ? g_override_max_inotify_watches : max;
+ #endif  // if BUILDFLAG(IS_FUCHSIA)
+ }
+diff --git a/base/files/file_path_watcher.h b/base/files/file_path_watcher.h
+--- a/base/files/file_path_watcher.h
++++ b/base/files/file_path_watcher.h
+@@ -59,14 +59,14 @@
+     Type type = Type::kNonRecursive;
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_QNX)
+     // The callback will return the full path to a changed file instead of
+     // the watched path supplied as |path| when Watch is called.
+     // So the full path can be different from the watched path when a folder is
+     // watched. In case of any error, it behaves as the original Watch.
+     bool report_modified_path = false;
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
+-        // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++        // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_QNX)
+   };
+ 
+   // Callback type for Watch(). |path| points to the file that was updated,
+diff --git a/base/files/file_path_watcher.cc b/base/files/file_path_watcher.cc
+--- a/base/files/file_path_watcher.cc
++++ b/base/files/file_path_watcher.cc
+@@ -25,7 +25,7 @@
+ bool FilePathWatcher::RecursiveWatchAvailable() {
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) ||        \
+     BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_AIX) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_QNX)
+   return true;
+ #else
+   // FSEvents isn't available on iOS.

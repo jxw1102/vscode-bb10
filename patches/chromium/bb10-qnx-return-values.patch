@@ -1,0 +1,24 @@
+--- a/base/process/process_metrics_posix.cc
++++ b/base/process/process_metrics_posix.cc
+@@ -136,6 +136,9 @@
+   return stats.size_in_use;
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+   return GetMallocUsageMallinfo();
++#elif BUILDFLAG(IS_QNX)
++  const struct mallinfo info = mallinfo();
++  return static_cast<size_t>(info.usmblks) + static_cast<size_t>(info.uordblks);
+ #elif BUILDFLAG(IS_FUCHSIA)
+   // TODO(fuchsia): Not currently exposed. https://crbug.com/735087.
+   return 0;
+--- a/ui/gfx/mojom/native_handle_types_mojom_traits.cc
++++ b/ui/gfx/mojom/native_handle_types_mojom_traits.cc
+@@ -16,6 +16,9 @@
+   return mojo::PlatformHandle(std::move(plane.fd));
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return mojo::PlatformHandle(std::move(plane.vmo));
++#elif BUILDFLAG(IS_QNX)
++  // Screen uses shared memory buffers. QNX pixmap planes have no OS handle.
++  return mojo::PlatformHandle();
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ }
+ 

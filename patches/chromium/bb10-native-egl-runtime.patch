@@ -1,0 +1,65 @@
+diff --git a/ui/gl/BUILD.gn b/ui/gl/BUILD.gn
+index 7c1dc9812d..fd63a56180 100644
+--- a/ui/gl/BUILD.gn
++++ b/ui/gl/BUILD.gn
+@@ -241,9 +241,9 @@ component("gl") {
+   if (use_ozone) {
+     deps += [ "//ui/ozone:buildflags" ]
+     if (use_egl && !is_fuchsia) {
+-      # QNX PGI: skip building instrumented ANGLE .so blobs; runtime uses BB10
+-      # system libEGL/libGLESv2 via dlopen (see qnx_screen_gl_ozone_egl.cc).
+-      if (!(is_qnx && chrome_pgo_phase == 1)) {
++      # QNX Screen loads the device's EGL and GLES libraries by name. Bundled
++      # ANGLE libraries would take precedence in the app's library path.
++      if (!ozone_platform_qnx_screen && !(is_qnx && chrome_pgo_phase == 1)) {
+         data_deps += [
+           "//third_party/angle:libEGL",
+           "//third_party/angle:libGLESv2",
+diff --git a/gpu/ipc/service/gpu_init.cc b/gpu/ipc/service/gpu_init.cc
+index 08b5229fd6..af893086fe 100644
+--- a/gpu/ipc/service/gpu_init.cc
++++ b/gpu/ipc/service/gpu_init.cc
+@@ -51,8 +51,6 @@
+ #endif
+ 
+ #if BUILDFLAG(IS_OZONE)
+-#include "gpu/vulkan/drm_modifiers_filter_vulkan.h"
+-#include "ui/ozone/public/drm_modifiers_filter.h"
+ #include "ui/ozone/public/ozone_platform.h"
+ #include "ui/ozone/public/surface_factory_ozone.h"
+ #endif
+@@ -69,6 +67,9 @@
+ #endif
+ 
+ #if BUILDFLAG(ENABLE_VULKAN)
++#if BUILDFLAG(IS_OZONE)
++#include "gpu/vulkan/drm_modifiers_filter_vulkan.h"
++#endif
+ #include "gpu/vulkan/init/vulkan_factory.h"
+ #include "gpu/vulkan/vulkan_implementation.h"
+ #include "gpu/vulkan/vulkan_instance.h"
+diff --git a/gpu/ipc/service/gpu_memory_buffer_factory_native_pixmap.cc b/gpu/ipc/service/gpu_memory_buffer_factory_native_pixmap.cc
+index b3391405e3..dcee5ed644 100644
+--- a/gpu/ipc/service/gpu_memory_buffer_factory_native_pixmap.cc
++++ b/gpu/ipc/service/gpu_memory_buffer_factory_native_pixmap.cc
+@@ -10,7 +10,6 @@
+ #include "ui/gfx/buffer_format_util.h"
+ #include "ui/gfx/buffer_usage_util.h"
+ #include "ui/gfx/client_native_pixmap.h"
+-#include "ui/gfx/linux/native_pixmap_dmabuf.h"
+ #include "ui/gfx/native_pixmap.h"
+ #include "ui/gl/gl_implementation.h"
+ #include "ui/ozone/buildflags.h"
+diff --git a/gpu/ipc/service/gpu_memory_buffer_factory_native_pixmap.h b/gpu/ipc/service/gpu_memory_buffer_factory_native_pixmap.h
+index 9e9d71908c..8e68b33535 100644
+--- a/gpu/ipc/service/gpu_memory_buffer_factory_native_pixmap.h
++++ b/gpu/ipc/service/gpu_memory_buffer_factory_native_pixmap.h
+@@ -5,8 +5,6 @@
+ #ifndef GPU_IPC_SERVICE_GPU_MEMORY_BUFFER_FACTORY_NATIVE_PIXMAP_H_
+ #define GPU_IPC_SERVICE_GPU_MEMORY_BUFFER_FACTORY_NATIVE_PIXMAP_H_
+ 
+-#include <vulkan/vulkan_core.h>
+-
+ #include <unordered_map>
+ #include <utility>
+ 

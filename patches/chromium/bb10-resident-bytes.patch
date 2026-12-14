@@ -1,0 +1,31 @@
+--- a/base/trace_event/process_memory_dump.cc
++++ b/base/trace_event/process_memory_dump.cc
+@@ -99,6 +99,10 @@
+   const uintptr_t start_pointer = reinterpret_cast<uintptr_t>(start_address);
+   DCHECK_EQ(0u, start_pointer % page_size);
+ 
++#if defined(__QNXNTO__)
++  // BB10 lacks mincore(). Report this optional measurement as unavailable.
++  return absl::nullopt;
++#else
+   size_t offset = 0;
+   size_t total_resident_pages = 0;
+   bool failure = false;
+@@ -146,9 +150,6 @@
+         !!mincore(reinterpret_cast<void*>(chunk_start), chunk_size, vec.get());
+     for (size_t i = 0; i < page_count; i++)
+       resident_page_count += vec[i] & MINCORE_INCORE ? 1 : 0;
+-#elif defined(__QNX__)
+-    // QNX doesn't have mincore(); cannot count resident bytes.
+-    failure = true;
+ #elif BUILDFLAG(IS_POSIX)
+     int error_counter = 0;
+     int result = 0;
+@@ -181,6 +182,7 @@
+     return absl::nullopt;
+   }
+   return total_resident_pages;
++#endif
+ }
+ 
+ // static

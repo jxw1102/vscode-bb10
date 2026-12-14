@@ -1,0 +1,104 @@
+--- a/shell/browser/native_window_views.cc
++++ b/shell/browser/native_window_views.cc
+@@ -56,14 +56,17 @@
+ #include "ui/wm/core/shadow_types.h"
+ #include "ui/wm/core/window_util.h"
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_QNX)
++#include "shell/browser/ui/views/frameless_view.h"
++#include "shell/browser/ui/views/native_frame_view.h"
++#endif
++
+ #if BUILDFLAG(IS_LINUX)
+ #include "base/strings/string_util.h"
+ #include "shell/browser/browser.h"
+ #include "shell/browser/linux/unity_service.h"
+ #include "shell/browser/ui/electron_desktop_window_tree_host_linux.h"
+ #include "shell/browser/ui/views/client_frame_view_linux.h"
+-#include "shell/browser/ui/views/frameless_view.h"
+-#include "shell/browser/ui/views/native_frame_view.h"
+ #include "shell/common/platform_util.h"
+ #include "ui/views/widget/desktop_aura/desktop_native_widget_aura.h"
+ #include "ui/views/window/native_frame_view.h"
+@@ -175,7 +178,7 @@
+ 
+ #endif
+ 
+-#if defined(USE_OZONE)
++#if BUILDFLAG(IS_LINUX) && defined(USE_OZONE)
+ 
+ bool CreateGlobalMenuBar() {
+   return ui::OzonePlatform::GetInstance()
+@@ -540,7 +543,7 @@
+ 
+   NotifyWindowShow();
+ 
+-#if defined(USE_OZONE)
++#if BUILDFLAG(IS_LINUX) && defined(USE_OZONE)
+   if (global_menu_bar_)
+     global_menu_bar_->OnWindowMapped();
+ #endif
+@@ -558,7 +561,7 @@
+ 
+   NotifyWindowShow();
+ 
+-#if defined(USE_OZONE)
++#if BUILDFLAG(IS_LINUX) && defined(USE_OZONE)
+   if (global_menu_bar_)
+     global_menu_bar_->OnWindowMapped();
+ #endif
+@@ -572,7 +575,7 @@
+ 
+   NotifyWindowHide();
+ 
+-#if defined(USE_OZONE)
++#if BUILDFLAG(IS_LINUX) && defined(USE_OZONE)
+   if (global_menu_bar_)
+     global_menu_bar_->OnWindowUnmapped();
+ #endif
+@@ -1309,7 +1312,7 @@
+ }
+ 
+ void NativeWindowViews::SetMenu(ElectronMenuModel* menu_model) {
+-#if defined(USE_OZONE)
++#if BUILDFLAG(IS_LINUX) && defined(USE_OZONE)
+   // Remove global menu bar.
+   if (global_menu_bar_ && menu_model == nullptr) {
+     global_menu_bar_.reset();
+@@ -1757,13 +1760,16 @@
+ #else
+   if (has_frame() && !has_client_frame()) {
+     return std::make_unique<NativeFrameView>(this, widget);
+-  } else {
+-    auto frame_view = has_frame() && has_client_frame()
+-                          ? std::make_unique<ClientFrameViewLinux>()
+-                          : std::make_unique<FramelessView>();
+-    frame_view->Init(this, widget);
+-    return frame_view;
+-  }
++  }
++  std::unique_ptr<FramelessView> frame_view;
++#if BUILDFLAG(IS_LINUX)
++  if (has_frame() && has_client_frame())
++    frame_view = std::make_unique<ClientFrameViewLinux>();
++#endif
++  if (!frame_view)
++    frame_view = std::make_unique<FramelessView>();
++  frame_view->Init(this, widget);
++  return frame_view;
+ #endif
+ }
+ 
+--- a/shell/browser/native_window_views.h
++++ b/shell/browser/native_window_views.h
+@@ -263,9 +263,8 @@
+   // events from resizing the window.
+   extensions::SizeConstraints old_size_constraints_;
+ 
+-#if defined(USE_OZONE)
++#if BUILDFLAG(IS_LINUX) && defined(USE_OZONE)
+   std::unique_ptr<GlobalMenuBarX11> global_menu_bar_;
+-
+ #endif
+ 
+ #if defined(USE_OZONE_PLATFORM_X11)

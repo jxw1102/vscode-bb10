@@ -1,0 +1,23 @@
+--- a/gpu/config/gpu_control_list.h
++++ b/gpu/config/gpu_control_list.h
+@@ -34,7 +34,8 @@
+     kOsAndroid,
+     kOsFuchsia,
+     kOsIOS,
+-    kOsAny
++    kOsAny,
++    kOsQnx
+   };
+ 
+   enum OsFilter {
+--- a/gpu/config/gpu_control_list.cc
++++ b/gpu/config/gpu_control_list.cc
+@@ -826,6 +826,8 @@
+   return kOsMacosx;
+ #elif BUILDFLAG(IS_IOS)
+   return kOsIOS;
++#elif defined(__QNXNTO__)
++  return kOsQnx;
+ #else
+   return kOsAny;
+ #endif

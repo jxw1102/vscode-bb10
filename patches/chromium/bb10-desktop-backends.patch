@@ -1,0 +1,100 @@
+diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
+--- a/ui/views/BUILD.gn
++++ b/ui/views/BUILD.gn
+@@ -613,6 +613,10 @@
+     }
+   }
+ 
++  if (is_qnx) {
++    sources += [ "controls/menu/menu_config_linux.cc" ]
++  }
++
+   if (is_chromeos) {
+     public += [ "controls/views_text_services_context_menu_chromeos.h" ]
+     sources += [
+@@ -887,7 +891,7 @@
+           "//ui/base:hit_test",
+         ]
+       }
+-      if (is_linux || is_chromeos_lacros || is_fuchsia) {
++      if (is_linux || is_chromeos_lacros || is_fuchsia || is_qnx) {
+         public += [
+           "widget/desktop_aura/desktop_window_tree_host_platform.h",
+           "widget/desktop_aura/window_move_client_platform.h",
+diff --git a/ui/views/controls/webview/BUILD.gn b/ui/views/controls/webview/BUILD.gn
+--- a/ui/views/controls/webview/BUILD.gn
++++ b/ui/views/controls/webview/BUILD.gn
+@@ -57,7 +57,7 @@
+     "//ui/views",
+   ]
+ 
+-  if (is_linux || is_chromeos || is_android || is_fuchsia) {
++  if (is_linux || is_chromeos || is_android || is_fuchsia || is_qnx) {
+     if (use_ozone) {
+       sources += [ "unhandled_keyboard_event_handler_ozone.cc" ]
+       deps += [ "//ui/ozone" ]
+diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
+--- a/third_party/blink/renderer/core/layout/build.gni
++++ b/third_party/blink/renderer/core/layout/build.gni
+@@ -666,7 +666,7 @@
+   blink_core_sources_layout += [ "layout_theme_font_provider_default.cc" ]
+ }
+ 
+-if (is_linux || is_chromeos) {
++if (is_linux || is_chromeos || is_qnx) {
+   blink_core_sources_layout += [
+     "layout_theme_linux.cc",
+     "layout_theme_linux.h",
+diff --git a/gpu/config/BUILD.gn b/gpu/config/BUILD.gn
+--- a/gpu/config/BUILD.gn
++++ b/gpu/config/BUILD.gn
+@@ -267,6 +267,9 @@
+   if (is_linux || is_chromeos) {
+     sources += [ "gpu_info_collector_linux.cc" ]
+   }
++  if (is_qnx) {
++    sources += [ "gpu_info_collector_qnx.cc" ]
++  }
+   if (is_linux || is_chromeos || is_apple || is_fuchsia || is_android) {
+     deps += [ "//third_party/angle:angle_gpu_info_util" ]
+   }
+diff --git a/gpu/ipc/service/BUILD.gn b/gpu/ipc/service/BUILD.gn
+--- a/gpu/ipc/service/BUILD.gn
++++ b/gpu/ipc/service/BUILD.gn
+@@ -150,7 +150,7 @@
+     ]
+     libs += [ "android" ]
+   }
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_qnx) {
+     sources += [ "image_transport_surface_linux.cc" ]
+   }
+   if (use_ozone) {
+diff --git a/gpu/config/gpu_info_collector_qnx.cc b/gpu/config/gpu_info_collector_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/gpu/config/gpu_info_collector_qnx.cc
+@@ -0,0 +1,23 @@
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "gpu/config/gpu_info_collector.h"
++
++#include "base/trace_event/trace_event.h"
++#include "ui/gl/gl_display.h"
++#include "ui/gl/gl_utils.h"
++
++namespace gpu {
++
++bool CollectContextGraphicsInfo(GPUInfo* gpu_info) {
++  TRACE_EVENT0("gpu", "gpu_info_collector::CollectGraphicsInfo");
++  auto* display = gl::GetDefaultDisplay();
++  return display && CollectGraphicsInfoGL(gpu_info, display);
++}
++
++bool CollectBasicGraphicsInfo(GPUInfo*) {
++  // The BB10 graphics driver provides its identity through the GL context.
++  return false;
++}
++
++}  // namespace gpu

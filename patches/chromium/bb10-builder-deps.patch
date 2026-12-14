@@ -1,0 +1,20 @@
+diff --git a/DEPS b/DEPS
+--- a/DEPS
++++ b/DEPS
+@@ -65,6 +65,7 @@
+   # purposes, by adding the following line to src.git's .gclient entry:
+   #      "custom_vars": { "checkout_configuration": "small" },
+   'checkout_configuration': 'default',
++  'checkout_libei': True,
+ 
+   # By default, don't check out android. Will be overridden by gclient
+   # variables.
+@@ -1941,7 +1942,7 @@
+       },
+     ],
+ 
+-    'condition': 'checkout_linux',
++    'condition': 'checkout_linux and checkout_libei',
+     'dep_type': 'cipd',
+   },
+ 

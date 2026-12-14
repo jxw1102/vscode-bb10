@@ -1,0 +1,30 @@
+diff --git a/src/libANGLE/renderer/vulkan/MemoryTracking.h b/src/libANGLE/renderer/vulkan/MemoryTracking.h
+index e92ec2a..b1fb1cb 100644
+--- a/src/libANGLE/renderer/vulkan/MemoryTracking.h
++++ b/src/libANGLE/renderer/vulkan/MemoryTracking.h
+@@ -203,19 +203,14 @@ class MemoryAllocationTracker : angle::NonCopyable
+     // Additional information regarding memory allocation with debug layers enabled, including
+     // allocation ID and a record of all active allocations.
+     uint64_t mMemoryAllocationID;
+-    using MemoryAllocInfoMap = angle::HashMap<vk::MemoryAllocInfoMapKey, vk::MemoryAllocationInfo>;
++    struct MemoryAllocInfoMapHash
++    {
++        size_t operator()(const vk::MemoryAllocInfoMapKey &key) const { return key.hash(); }
++    };
++    using MemoryAllocInfoMap =
++        angle::HashMap<vk::MemoryAllocInfoMapKey, vk::MemoryAllocationInfo, MemoryAllocInfoMapHash>;
+     std::unordered_map<angle::BacktraceInfo, MemoryAllocInfoMap> mMemoryAllocationRecord;
+ };
+ }  // namespace rx
+ 
+-// Introduce std::hash for MemoryAllocInfoMapKey.
+-namespace std
+-{
+-template <>
+-struct hash<rx::vk::MemoryAllocInfoMapKey>
+-{
+-    size_t operator()(const rx::vk::MemoryAllocInfoMapKey &key) const { return key.hash(); }
+-};
+-}  // namespace std
+-
+ #endif  // LIBANGLE_RENDERER_VULKAN_MEMORYTRACKING_H_

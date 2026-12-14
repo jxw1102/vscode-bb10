@@ -1,0 +1,33 @@
+import("//electron/build/args/testing.gn")
+
+# Keep the Electron 28 component layout while compiling Chromium and
+# the ARM V8 snapshot tools without development-only assertions.
+dcheck_always_on = false
+symbol_level = 0
+
+target_os = "qnx"
+target_cpu = "arm"
+override_electron_version = "28.2.0"
+
+clang_base_path = "/usr/lib/llvm-17"
+clang_use_chrome_plugins = false
+treat_warnings_as_errors = false
+use_custom_libcxx = false
+use_lld = false
+use_glib = false
+# With the bundled MIT Kerberos client, enable this and set
+# bb10_kerberos_include_dir to the installed header directory.
+use_kerberos = false
+use_dbus = false
+enable_rust = false
+enable_nacl = false
+
+use_ozone = true
+ozone_auto_platforms = false
+ozone_platform = "qnx_screen"
+ozone_platform_qnx_screen = true
+# Berry's QNX Screen platform loads the device's EGL and GLES libraries.
+angle_enable_gl = false
+
+v8_enable_private_mapping_fork_optimization = false
+v8_snapshot_toolchain = "//build/toolchain/linux:clang_arm"

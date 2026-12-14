@@ -1,0 +1,12 @@
+diff --git a/crypto/fipsmodule/rand/internal.h b/crypto/fipsmodule/rand/internal.h
+--- a/crypto/fipsmodule/rand/internal.h
++++ b/crypto/fipsmodule/rand/internal.h
+@@ -32,7 +32,7 @@
+ #define OPENSSL_RAND_TRUSTY
+ #elif defined(OPENSSL_WINDOWS)
+ #define OPENSSL_RAND_WINDOWS
+-#elif defined(OPENSSL_LINUX)
++#elif defined(OPENSSL_LINUX) || defined(__QNXNTO__)
+ #define OPENSSL_RAND_URANDOM
+ #elif defined(OPENSSL_APPLE) && !defined(OPENSSL_MACOS)
+ // Unlike macOS, iOS and similar hide away getentropy().

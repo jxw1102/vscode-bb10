@@ -1,0 +1,54 @@
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -5647,6 +5647,11 @@
+             current_render_frame_host_id_at_construction_)) {
+       // Reuse the request NavigationClient for commit.
+       commit_navigation_client_ = std::move(request_navigation_client_);
++#if BUILDFLAG(IS_QNX)
++      // Blink binds this receiver before BeginNavigation. Its notification
++      // precedes the browser's NavigationRequest, so no later ack will come.
++      qnx_nav_client_bound_ = true;
++#endif
+     } else {
+       // This navigation is cross-RenderFrameHost: the original document should
+       // no longer be able to cancel it.
+@@ -5818,6 +5823,11 @@
+             current_render_frame_host_id_at_construction_)) {
+       // Reuse the request NavigationClient for commit.
+       commit_navigation_client_ = std::move(request_navigation_client_);
++#if BUILDFLAG(IS_QNX)
++      // Blink binds this receiver before BeginNavigation. Its notification
++      // precedes the browser's NavigationRequest, so no later ack will come.
++      qnx_nav_client_bound_ = true;
++#endif
+     } else {
+       // This navigation is cross-RenderFrameHost: the original document should
+       // no longer be able to cancel it.
+@@ -5961,19 +5971,6 @@
+     commit_params->prefetched_signed_exchanges =
+         std::move(subresource_loader_params_->prefetched_signed_exchanges);
+   }
+-
+-#if BUILDFLAG(IS_QNX)
+-  // Multi-process only: pump the IO thread so the renderer can bind
+-  // NavigationClient before CommitNavigation IPC is sent (see
+-  // RenderFrameHostImpl::GetNavigationClientFromInterfaceProvider).
+-  if (!base::CommandLine::ForCurrentProcess()->HasSwitch(
+-          switches::kSingleProcess)) {
+-    for (int i = 0; i < 30; i++) {
+-      base::RunLoop().RunUntilIdle();
+-      base::PlatformThread::Sleep(base::Milliseconds(10));
+-    }
+-  }
+-#endif
+ 
+   QNX_TRACE_MSG("QNX:NR:preRFHI_Commit\n");
+   GetRenderFrameHost()->CommitNavigation(
+@@ -8097,7 +8094,6 @@
+     return StopQnxCommitRetry();
+   }
+ 
+-  base::RunLoop().RunUntilIdle();
+   TrySendQnxPendingCommit();
+ }
+ #endif  // BUILDFLAG(IS_QNX)

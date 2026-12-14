@@ -1,0 +1,39 @@
+--- a/tools/run.py
++++ b/tools/run.py
+@@ -6,9 +6,15 @@
+ """This program wraps an arbitrary command since gn currently can only execute
+ scripts."""
+ 
++import os
+ import subprocess
+ import sys
+ 
++# The ARM Linux snapshot generator uses the host ABI for its own native
++# code, but must emit BB10's softfp convention in the embedded builtins.
++if (os.path.basename(sys.argv[1]) == 'mksnapshot' and
++    '--target_os=qnx' in sys.argv and '--target_arch=arm' in sys.argv):
++  os.environ['V8_BB10_SNAPSHOT_SOFTFP'] = '1'
+ result = subprocess.call(sys.argv[1:])
+ if result != 0:
+   # Windows error codes such as 0xC0000005 and 0xC0000409 are much easier
+--- a/src/base/platform/platform-posix.cc
++++ b/src/base/platform/platform-posix.cc
+@@ -17,6 +17,7 @@
+ #include <fcntl.h>
+ #include <sched.h>  // for sched_yield
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+ #include <sys/time.h>
+@@ -212,6 +213,10 @@
+ #ifdef __arm__
+ 
+ bool OS::ArmUsingHardFloat() {
++  // mksnapshot runs as arm-linux-gnueabihf under QEMU. Its host ABI
++  // differs from the QNX target even though both CPUs are ARM.
++  if (getenv("V8_BB10_SNAPSHOT_SOFTFP")) return false;
++
+   // GCC versions 4.6 and above define __ARM_PCS or __ARM_PCS_VFP to specify
+   // the Floating Point ABI used (PCS stands for Procedure Call Standard).
+   // We use these as well as a couple of other defines to statically determine

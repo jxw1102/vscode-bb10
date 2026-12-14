@@ -1,0 +1,462 @@
+diff --git a/shell/browser/api/electron_api_notification.cc b/shell/browser/api/electron_api_notification.cc
+index 38d5571..fc66152 100644
+--- a/shell/browser/api/electron_api_notification.cc
++++ b/shell/browser/api/electron_api_notification.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "shell/browser/api/electron_api_notification.h"
+ 
++#include <utility>
++
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/uuid.h"
+ #include "gin/handle.h"
+@@ -215,15 +217,15 @@ void Notification::NotificationClosed() {
+ }
+ 
+ void Notification::Close() {
+-  if (notification_) {
+-    if (notification_->is_dismissed()) {
+-      notification_->Remove();
+-    } else {
+-      notification_->Dismiss();
+-    }
+-    notification_->set_delegate(nullptr);
+-    notification_.reset();
+-  }
++  auto current = std::exchange(notification_, {});
++  if (!current)
++    return;
++  if (current->is_dismissed())
++    current->Remove();
++  else
++    current->Dismiss();
++  if (current)
++    current->set_delegate(nullptr);
+ }
+ 
+ // Showing notifications
+diff --git a/shell/browser/electron_browser_main_parts.cc b/shell/browser/electron_browser_main_parts.cc
+index 1638f64..4a82601 100644
+--- a/shell/browser/electron_browser_main_parts.cc
++++ b/shell/browser/electron_browser_main_parts.cc
+@@ -4,8 +4,10 @@
+ 
+ #include "shell/browser/electron_browser_main_parts.h"
+ 
++#include <algorithm>
+ #include <memory>
+ #include <string>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+@@ -125,10 +127,70 @@
+ #include "shell/common/plugin_info.h"
+ #endif  // BUILDFLAG(ENABLE_PLUGINS)
+ 
++#if BUILDFLAG(IS_QNX)
++#include "base/base_paths.h"
++#include "base/files/file_util.h"
++#include "base/no_destructor.h"
++#include "base/strings/string_util.h"
++#include "shell/browser/notifications/notification_presenter_qnx.h"
++#include "shell/common/thread_restrictions.h"
++#include "ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h"
++#include "url/gurl.h"
++#endif
++
+ namespace electron {
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_QNX)
++std::string ReadQnxProtocolAsset(const char* name, size_t max_size) {
++  ScopedAllowBlockingForElectron allow_blocking;
++  base::FilePath directory;
++  std::string value;
++  if (!base::PathService::Get(base::DIR_EXE, &directory) ||
++      !base::ReadFileToStringWithMaxSize(directory.Append(name), &value,
++                                        max_size)) {
++    return {};
++  }
++  return value;
++}
++
++const std::string& QnxApplicationProtocol() {
++  static const base::NoDestructor<std::string> scheme([] {
++    std::string value = ReadQnxProtocolAsset("protocol-scheme", 63);
++    if (value.empty() || !base::IsAsciiLower(value.front()) ||
++        !base::ContainsOnlyChars(value, "abcdefghijklmnopqrstuvwxyz0123456789+.-")) {
++      return std::string();
++    }
++    return value;
++  }());
++  return *scheme;
++}
++
++void OnQnxApplicationExit() {
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE, base::BindOnce([] { Browser::Get()->Quit(); }));
++}
++
++void OnQnxApplicationUri(const char* payload) {
++  const std::string_view raw(payload);
++  if (raw.empty() || raw.size() > 8192 ||
++      std::any_of(raw.begin(), raw.end(), [](unsigned char ch) {
++        return base::IsAsciiControl(ch);
++      })) {
++    return;
++  }
++  const GURL url(raw);
++  if (!url.is_valid() || !url.SchemeIs(QnxApplicationProtocol()))
++    return;
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE, base::BindOnce([](const std::string& value) {
++        if (!HandleQnxNotificationActivation(value))
++          Browser::Get()->OpenURL(value);
++      }, std::string(raw)));
++}
++#endif
++
+ #if BUILDFLAG(IS_LINUX)
+ class LinuxUiGetterImpl : public ui::LinuxUiGetter {
+  public:
+@@ -481,6 +543,18 @@ int ElectronBrowserMainParts::PreMainMessageLoopRun() {
+ #if !BUILDFLAG(IS_MAC)
+   // The corresponding call in macOS is in ElectronApplicationDelegate.
+   Browser::Get()->WillFinishLaunching();
++#if BUILDFLAG(IS_QNX)
++  ui::SetQnxScreenExitCallback(&OnQnxApplicationExit);
++  if (!QnxApplicationProtocol().empty()) {
++    std::string target = ReadQnxProtocolAsset("protocol-target", 127);
++    if (!base::ContainsOnlyChars(
++            target, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")) {
++      target.clear();
++    }
++    SetQnxNotificationActivation(QnxApplicationProtocol(), std::move(target));
++    ui::SetQnxScreenInvokeUriCallback(&OnQnxApplicationUri);
++  }
++#endif
+   Browser::Get()->DidFinishLaunching(base::Value::Dict());
+ #endif
+ 
+@@ -552,6 +626,10 @@ void ElectronBrowserMainParts::PostCreateMainMessageLoop() {
+ }
+ 
+ void ElectronBrowserMainParts::PostMainMessageLoopRun() {
++#if BUILDFLAG(IS_QNX)
++  ui::SetQnxScreenExitCallback(nullptr);
++  ui::SetQnxScreenInvokeUriCallback(nullptr);
++#endif
+ #if BUILDFLAG(IS_MAC)
+   FreeAppDelegate();
+ #endif
+diff --git a/shell/browser/notifications/notification_presenter.cc b/shell/browser/notifications/notification_presenter.cc
+index 4aef716..4c037ff 100644
+--- a/shell/browser/notifications/notification_presenter.cc
++++ b/shell/browser/notifications/notification_presenter.cc
+@@ -38,9 +38,10 @@ void NotificationPresenter::CloseNotificationWithId(
+                            return n->notification_id() == notification_id;
+                          });
+   if (it != notifications_.end()) {
+-    Notification* notification = (*it);
++    auto notification = (*it)->GetWeakPtr();
+     notification->Dismiss();
+-    notifications_.erase(notification);
++    if (notification)
++      notifications_.erase(notification.get());
+   }
+ }
+ 
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -530,6 +530,7 @@
+     deps += [
+       "//components/upload_list",
+       "//third_party/crashpad/crashpad/client:common",
++      "//ui/ozone/platform/qnx_screen",
+     ]
+   }
+ 
+@@ -540,6 +541,8 @@
+     libs += [ "bps" ]
+     sources += [
+       "shell/browser/browser_qnx.cc",
++      "shell/browser/notifications/notification_presenter_qnx.cc",
++      "shell/browser/notifications/notification_presenter_qnx.h",
+       "shell/browser/ui/file_dialog_qnx.cc",
+       "shell/browser/ui/message_box_qnx.cc",
+       "shell/common/application_info_qnx.cc",
+diff --git a/shell/browser/notifications/notification_presenter_qnx.h b/shell/browser/notifications/notification_presenter_qnx.h
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/notifications/notification_presenter_qnx.h
+@@ -0,0 +1,20 @@
++// Copyright 2026 The Electron Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef ELECTRON_SHELL_BROWSER_NOTIFICATIONS_NOTIFICATION_PRESENTER_QNX_H_
++#define ELECTRON_SHELL_BROWSER_NOTIFICATIONS_NOTIFICATION_PRESENTER_QNX_H_
++
++#include <string>
++#include <string_view>
++
++namespace electron {
++
++void SetQnxNotificationActivation(std::string scheme, std::string target);
++
++// Returns true for the internal URL generated for a BlackBerry Hub item.
++bool HandleQnxNotificationActivation(std::string_view url);
++
++}  // namespace electron
++
++#endif  // ELECTRON_SHELL_BROWSER_NOTIFICATIONS_NOTIFICATION_PRESENTER_QNX_H_
+diff --git a/shell/browser/notifications/notification_presenter_qnx.cc b/shell/browser/notifications/notification_presenter_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/notifications/notification_presenter_qnx.cc
+@@ -0,0 +1,241 @@
++// Copyright 2026 The Electron Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/notifications/notification_presenter_qnx.h"
++
++#include <bps/bps.h>
++#include <bps/notification.h>
++
++#include <algorithm>
++#include <utility>
++
++#include "base/containers/flat_map.h"
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/scoped_generic.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/time/time.h"
++#include "base/uuid.h"
++#include "shell/browser/notifications/notification.h"
++#include "shell/browser/notifications/notification_delegate.h"
++#include "shell/browser/notifications/notification_presenter.h"
++#include "ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h"
++
++namespace electron {
++
++namespace {
++
++constexpr char kActivationHost[] = "bb10-notification";
++constexpr auto kResponseTimeout = base::Seconds(10);
++
++struct Activation {
++  std::string scheme;
++  std::string target;
++};
++
++Activation& GetActivation() {
++  static base::NoDestructor<Activation> activation;
++  return *activation;
++}
++
++struct MessageTraits {
++  static notification_message_t* InvalidValue() { return nullptr; }
++  static void Free(notification_message_t* message) {
++    notification_message_destroy(&message);
++  }
++};
++
++using ScopedMessage = base::ScopedGeneric<notification_message_t*, MessageTraits>;
++
++ScopedMessage MakeMessage(const std::string& id) {
++  notification_message_t* raw = nullptr;
++  if (notification_message_create(&raw) != BPS_SUCCESS)
++    return ScopedMessage();
++  ScopedMessage message(raw);
++  if (notification_message_set_item_id(raw, id.c_str()) != BPS_SUCCESS)
++    return ScopedMessage();
++  return message;
++}
++
++base::flat_map<std::string, base::WeakPtr<Notification>>& ActiveNotifications() {
++  static base::NoDestructor<base::flat_map<std::string, base::WeakPtr<Notification>>>
++      notifications;
++  return *notifications;
++}
++
++class NotificationQnx final : public Notification {
++ public:
++  NotificationQnx(NotificationDelegate* delegate, NotificationPresenter* presenter)
++      : Notification(delegate, presenter) {}
++
++  ~NotificationQnx() override {
++    ActiveNotifications().erase(item_id_);
++  }
++
++  void Show(const NotificationOptions& options) override;
++  void Dismiss() override;
++  void Acknowledge(bool accepted);
++  void Activate();
++
++ private:
++  void ClearHubItem();
++
++  std::string item_id_;
++  bool awaiting_response_ = false;
++};
++
++void NotificationQnx::Show(const NotificationOptions& options) {
++  item_id_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
++  item_id_.erase(std::remove(item_id_.begin(), item_id_.end(), '-'),
++                 item_id_.end());
++
++  auto message = MakeMessage(item_id_);
++  const auto& activation = GetActivation();
++  const std::string title = base::UTF16ToUTF8(options.title);
++  const std::string subtitle = base::UTF16ToUTF8(options.subtitle);
++  const std::string body = base::UTF16ToUTF8(options.msg);
++  const std::string summary = subtitle.empty() || body.empty()
++                                  ? subtitle + body
++                                  : base::StrCat({subtitle, "\n", body});
++
++  if (!message.is_valid() ||
++      notification_message_set_request_id(message.get(), item_id_.c_str()) != BPS_SUCCESS ||
++      notification_message_set_title(message.get(), title.c_str()) != BPS_SUCCESS ||
++      notification_message_set_subtitle(message.get(), summary.c_str()) != BPS_SUCCESS) {
++    set_is_dismissed(true);
++    NotificationFailed("Could not configure the BlackBerry notification");
++    return;
++  }
++  if (!activation.target.empty()) {
++    const auto uri = base::StrCat(
++        {activation.scheme, "://", kActivationHost, "/", item_id_});
++    if (notification_message_set_invocation_target(message.get(),
++                                                    activation.target.c_str()) != BPS_SUCCESS ||
++        notification_message_set_invocation_payload_uri(message.get(), uri.c_str()) != BPS_SUCCESS ||
++        notification_message_set_invocation_action(message.get(), "bb.action.OPEN") != BPS_SUCCESS) {
++      set_is_dismissed(true);
++      NotificationFailed("Could not configure the BlackBerry notification action");
++      return;
++    }
++  }
++
++  auto weak = GetWeakPtr();
++  awaiting_response_ = true;
++  ActiveNotifications()[item_id_] = weak;
++
++  if (notification_notify(message.get()) != BPS_SUCCESS) {
++    Acknowledge(false);
++    return;
++  }
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE, base::BindOnce([](base::WeakPtr<Notification> notification) {
++        if (notification)
++          static_cast<NotificationQnx*>(notification.get())->Acknowledge(false);
++      }, std::move(weak)), kResponseTimeout);
++}
++
++void NotificationQnx::ClearHubItem() {
++  ActiveNotifications().erase(item_id_);
++  if (!item_id_.empty()) {
++    auto message = MakeMessage(item_id_);
++    if (message.is_valid()) {
++      notification_cancel(message.get());
++      notification_delete(message.get());
++    }
++  }
++}
++
++void NotificationQnx::Dismiss() {
++  if (is_dismissed())
++    return;
++  set_is_dismissed(true);
++  ClearHubItem();
++  NotificationDismissed();
++}
++
++void NotificationQnx::Acknowledge(bool accepted) {
++  if (!awaiting_response_)
++    return;
++  awaiting_response_ = false;
++  if (!accepted) {
++    ClearHubItem();
++    set_is_dismissed(true);
++    NotificationFailed("BlackBerry did not accept the notification");
++    return;
++  }
++  if (delegate())
++    delegate()->NotificationDisplayed();
++}
++
++void NotificationQnx::Activate() {
++  if (is_dismissed())
++    return;
++  set_is_dismissed(true);
++  ClearHubItem();
++  NotificationClicked();
++}
++
++void OnQnxNotificationResponse(const char* request_id, int response) {
++  if (response != NOTIFICATION_OK && response != NOTIFICATION_ERROR)
++    return;
++  const auto it = ActiveNotifications().find(request_id);
++  if (it == ActiveNotifications().end() || !it->second)
++    return;
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce([](base::WeakPtr<Notification> notification, bool accepted) {
++        if (notification)
++          static_cast<NotificationQnx*>(notification.get())->Acknowledge(accepted);
++      }, it->second, response == NOTIFICATION_OK));
++}
++
++class NotificationPresenterQnx final : public NotificationPresenter {
++ public:
++  ~NotificationPresenterQnx() override {
++    ui::SetQnxScreenNotificationResponseCallback(nullptr);
++    notification_stop_events(0);
++    bps_shutdown();
++  }
++
++ protected:
++  Notification* CreateNotificationObject(NotificationDelegate* delegate) override {
++    return new NotificationQnx(delegate, this);
++  }
++};
++
++}  // namespace
++
++NotificationPresenter* NotificationPresenter::Create() {
++  if (bps_initialize() != BPS_SUCCESS)
++    return {};
++  if (notification_request_events(0) != BPS_SUCCESS) {
++    bps_shutdown();
++    return {};
++  }
++  ui::SetQnxScreenNotificationResponseCallback(&OnQnxNotificationResponse);
++  return new NotificationPresenterQnx();
++}
++
++void SetQnxNotificationActivation(std::string scheme, std::string target) {
++  GetActivation() = {std::move(scheme), std::move(target)};
++}
++
++bool HandleQnxNotificationActivation(std::string_view url) {
++  if (GetActivation().scheme.empty())
++    return false;
++  const auto prefix = base::StrCat({GetActivation().scheme, "://", kActivationHost, "/"});
++  if (!base::StartsWith(url, prefix))
++    return false;
++  const auto token = url.substr(prefix.size());
++  if (token.size() == 32) {
++    const auto it = ActiveNotifications().find(std::string(token));
++    if (it != ActiveNotifications().end() && it->second)
++      static_cast<NotificationQnx*>(it->second.get())->Activate();
++  }
++  return true;
++}
++
++}  // namespace electron

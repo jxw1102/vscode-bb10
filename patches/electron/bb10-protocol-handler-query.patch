@@ -1,0 +1,178 @@
+diff --git a/shell/browser/browser_qnx.cc b/shell/browser/browser_qnx.cc
+--- a/shell/browser/browser_qnx.cc
++++ b/shell/browser/browser_qnx.cc
+@@ -6,16 +6,173 @@
+ #include <bps/bps.h>
+ #include <bps/navigator.h>
+ 
++#include <optional>
++#include <string_view>
+ #include <utility>
+-
++#include <vector>
++
++#include "base/base_paths.h"
+ #include "base/files/file_util.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback_helpers.h"
++#include "base/path_service.h"
++#include "base/process/launch.h"
++#include "base/strings/string_split.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/thread_pool.h"
++#include "net/base/filename_util.h"
+ #include "shell/browser/ui/message_box.h"
+ #include "shell/common/application_info.h"
++#include "shell/common/gin_converters/file_path_converter.h"
++#include "shell/common/gin_converters/image_converter.h"
++#include "shell/common/gin_helper/dictionary.h"
++#include "shell/common/gin_helper/promise.h"
+ #include "shell/common/thread_restrictions.h"
+ #include "ui/gfx/image/image.h"
++#include "url/gurl.h"
+ 
+ namespace electron {
++
++namespace {
++
++struct ProtocolHandler {
++  std::string target;
++  std::string name;
++  GURL icon;
++};
++
++std::optional<ProtocolHandler> FindProtocolHandler(const GURL& url) {
++  base::FilePath directory;
++  if (!url.is_valid() || url.spec().size() > 8192 ||
++      !base::PathService::Get(base::DIR_EXE, &directory)) {
++    return std::nullopt;
++  }
++
++  const std::vector<std::string> arguments = {
++      directory.Append("bin/bb10-file-picker").value(), "protocol-handler",
++      url.spec()};
++  std::string output;
++  if (!base::GetAppOutput(arguments, &output) || output.size() > 16384) {
++    return std::nullopt;
++  }
++
++  auto fields = base::SplitString(output, std::string_view("\0", 1),
++                                  base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
++  if (fields.size() != 4 || fields[0].empty() || !fields[3].empty()) {
++    return std::nullopt;
++  }
++  return ProtocolHandler{std::move(fields[0]), std::move(fields[1]),
++                         GURL(fields[2])};
++}
++
++bool MatchesPackagedTarget(const ProtocolHandler& handler) {
++  base::FilePath directory;
++  std::string target;
++  return base::PathService::Get(base::DIR_EXE, &directory) &&
++         base::ReadFileToStringWithMaxSize(directory.Append("protocol-target"),
++                                           &target, 127) &&
++         target == handler.target;
++}
++
++struct ProtocolHandlerInfo {
++  std::string name;
++  base::FilePath path;
++  gfx::Image icon;
++};
++
++std::optional<ProtocolHandlerInfo> ReadProtocolHandlerInfo(const GURL& url) {
++  auto handler = FindProtocolHandler(url);
++  if (!handler) {
++    return std::nullopt;
++  }
++
++  ProtocolHandlerInfo info;
++  info.name = std::move(handler->name);
++  if (MatchesPackagedTarget(*handler)) {
++    base::PathService::Get(base::FILE_EXE, &info.path);
++  }
++
++  base::FilePath icon_path;
++  std::string png;
++  if (net::FileURLToFilePath(handler->icon, &icon_path) &&
++      base::ReadFileToStringWithMaxSize(icon_path, &png, 256 * 1024) &&
++      !png.empty()) {
++    info.icon = gfx::Image::CreateFrom1xPNGBytes(
++        reinterpret_cast<const unsigned char*>(png.data()), png.size());
++  }
++  return info;
++}
++
++}  // namespace
++
++// The installed BAR declares its invocation target. The SDK can query
++// the current default, while changing it is handled by Navigator.
++bool Browser::SetAsDefaultProtocolClient(const std::string& protocol,
++                                         gin::Arguments* args) {
++  return IsDefaultProtocolClient(protocol, args);
++}
++
++bool Browser::IsDefaultProtocolClient(const std::string& protocol,
++                                      gin::Arguments*) {
++  const GURL url(protocol + ":");
++  if (!url.is_valid() || url.scheme() != protocol) {
++    return false;
++  }
++  ScopedAllowBlockingForElectron allow_blocking;
++  auto handler = FindProtocolHandler(url);
++  return handler && MatchesPackagedTarget(*handler);
++}
++
++bool Browser::RemoveAsDefaultProtocolClient(const std::string&,
++                                            gin::Arguments*) {
++  return false;
++}
++
++std::u16string Browser::GetApplicationNameForProtocol(const GURL& url) {
++  ScopedAllowBlockingForElectron allow_blocking;
++  auto handler = FindProtocolHandler(url);
++  return handler ? base::UTF8ToUTF16(handler->name) : std::u16string();
++}
++
++v8::Local<v8::Promise> Browser::GetApplicationInfoForProtocol(
++    v8::Isolate* isolate,
++    const GURL& url) {
++  gin_helper::Promise<gin_helper::Dictionary> promise(isolate);
++  const auto handle = promise.GetHandle();
++  base::ThreadPool::PostTaskAndReplyWithResult(
++      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
++      base::BindOnce(&ReadProtocolHandlerInfo, url),
++      base::BindOnce([](gin_helper::Promise<gin_helper::Dictionary> reply,
++                        std::optional<ProtocolHandlerInfo> info) {
++        if (!info) {
++          reply.RejectWithErrorMessage("No default application for the URI");
++          return;
++        }
++        v8::HandleScope scope(reply.isolate());
++        v8::Context::Scope context_scope(reply.GetContext());
++        auto dict = gin_helper::Dictionary::CreateEmpty(reply.isolate());
++        dict.Set("name", info->name);
++        dict.Set("path", info->path);
++        dict.Set("icon", info->icon);
++        reply.Resolve(dict);
++      }, std::move(promise)));
++  return handle;
++}
++
++void Browser::AddRecentDocument(const base::FilePath&) {}
++
++void Browser::ClearRecentDocuments() {}
++
++void Browser::SetLoginItemSettings(LoginItemSettings) {}
++
++Browser::LoginItemSettings Browser::GetLoginItemSettings(const LoginItemSettings&) {
++  return {};
++}
++
++bool Browser::IsEmojiPanelSupported() {
++  return false;
++}
++
+ 
+ bool Browser::SetBadgeCount(absl::optional<int> count) {
+   if (bps_initialize() != BPS_SUCCESS)

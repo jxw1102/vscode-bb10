@@ -1,0 +1,20 @@
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -17,7 +17,7 @@
+ import { Disposable, DisposableStore } from 'vs/base/common/lifecycle';
+ import { Schemas, VSCODE_AUTHORITY } from 'vs/base/common/network';
+ import { isAbsolute, join, posix } from 'vs/base/common/path';
+-import { IProcessEnvironment, isLinux, isLinuxSnap, isMacintosh, isWindows, OS } from 'vs/base/common/platform';
++import { IProcessEnvironment, isLinux, isLinuxSnap, isMacintosh, isQNX, isWindows, OS } from 'vs/base/common/platform';
+ import { assertType } from 'vs/base/common/types';
+ import { URI } from 'vs/base/common/uri';
+ import { generateUuid } from 'vs/base/common/uuid';
+@@ -1090,7 +1090,7 @@
+ 			services.set(IExternalTerminalMainService, new SyncDescriptor(WindowsExternalTerminalService));
+ 		} else if (isMacintosh) {
+ 			services.set(IExternalTerminalMainService, new SyncDescriptor(MacExternalTerminalService));
+-		} else if (isLinux) {
++		} else if (isLinux || isQNX) {
+ 			services.set(IExternalTerminalMainService, new SyncDescriptor(LinuxExternalTerminalService));
+ 		}
+ 

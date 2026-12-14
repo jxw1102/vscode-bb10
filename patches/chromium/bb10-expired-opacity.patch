@@ -1,0 +1,16 @@
+--- a/cc/trees/layer_tree_impl.cc
++++ b/cc/trees/layer_tree_impl.cc
+@@ -961,6 +961,13 @@
+ }
+ 
+ void LayerTreeImpl::SetOpacityMutated(ElementId element_id, float opacity) {
++#if defined(__QNXNTO__)
++  // A menu can be removed before its last fade callback reaches this tree.
++  // Match EffectTree::OnOpacityAnimated and avoid caching a stale mutation.
++  if (!property_trees()->effect_tree().element_id_to_node_index().count(
++          element_id))
++    return;
++#endif
+   DCHECK_EQ(1u,
+             property_trees()->effect_tree().element_id_to_node_index().count(
+                 element_id));

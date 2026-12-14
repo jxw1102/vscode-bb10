@@ -1,0 +1,14 @@
+--- a/deps/uv/src/unix/linux-inotify.c
++++ b/deps/uv/src/unix/linux-inotify.c
+@@ -202,6 +202,11 @@
+       break;
+     }
+ 
++#if defined(__QNXNTO__)
++    /* An empty fsnotify read must yield to the event loop on BB10. */
++    if (size == 0)
++      break;
++#endif
+     assert(size > 0); /* pre-2.6.21 thing, size=0 == read buffer too small */
+ 
+     /* Now we have one or more inotify_event structs. */

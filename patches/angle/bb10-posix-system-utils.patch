@@ -1,0 +1,53 @@
+diff --git a/src/common/system_utils_posix.cpp b/src/common/system_utils_posix.cpp
+index 17cfc91..c132e9a 100644
+--- a/src/common/system_utils_posix.cpp
++++ b/src/common/system_utils_posix.cpp
+@@ -308,6 +308,25 @@ Optional<std::string> CreateTemporaryFileInDirectory(const std::string &director
+ Optional<std::string> CreateTemporaryFileInDirectoryWithExtension(const std::string &directory,
+                                                                   const std::string &extension)
+ {
++#if defined(__QNXNTO__)
++    std::string tempFileTemplate = directory + "/.angle.XXXXXX";
++    int fd = mkstemp(&tempFileTemplate[0]);
++    if (fd == -1)
++    {
++        return Optional<std::string>::Invalid();
++    }
++    close(fd);
++    if (extension.empty())
++    {
++        return tempFileTemplate;
++    }
++
++    // QNX lacks mkstemps. Link the exclusive file without replacing an existing entry.
++    std::string path = tempFileTemplate + extension;
++    bool linked      = link(tempFileTemplate.c_str(), path.c_str()) == 0;
++    unlink(tempFileTemplate.c_str());
++    return linked ? Optional<std::string>(std::move(path)) : Optional<std::string>::Invalid();
++#else
+     std::string tempFileTemplate = directory + "/.angle.XXXXXX" + extension;
+ 
+     int fd = mkstemps(&tempFileTemplate[0], static_cast<int>(extension.size()));
+@@ -319,6 +338,7 @@ Optional<std::string> CreateTemporaryFileInDirectoryWithExtension(const std::str
+     }
+ 
+     return Optional<std::string>::Invalid();
++#endif
+ }
+ 
+ double GetCurrentProcessCpuTime()
+diff --git a/src/libGLESv2.gni b/src/libGLESv2.gni
+index e110555..eb72ecc 100644
+--- a/src/libGLESv2.gni
++++ b/src/libGLESv2.gni
+@@ -115,6 +115,10 @@ if (is_linux || is_chromeos || is_android || is_fuchsia) {
+   ]
+ }
+ 
++if (is_qnx) {
++  libangle_common_sources += [ "src/common/system_utils_posix.cpp" ]
++}
++
+ if (is_apple) {
+   libangle_common_sources += [
+     "src/common/apple/SoftLinking.h",

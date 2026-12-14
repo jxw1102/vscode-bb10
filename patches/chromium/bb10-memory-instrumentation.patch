@@ -1,0 +1,187 @@
+diff --git a/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc b/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc
+index 0322a499c0..7d343c93ad 100644
+--- a/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc
++++ b/services/resource_coordinator/memory_instrumentation/queued_request_dispatcher.cc
+@@ -63,7 +63,7 @@ uint32_t CalculatePrivateFootprintKb(const mojom::RawOSMemDump& os_dump,
+   return base::saturated_cast<uint32_t>(
+       base::saturated_cast<int32_t>(phys_footprint_bytes / 1024) -
+       base::saturated_cast<int32_t>(shared_resident_kb));
+-#elif BUILDFLAG(IS_WIN)
++#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_QNX)
+   return base::saturated_cast<int32_t>(
+       os_dump.platform_private_footprint->private_bytes / 1024);
+ #else
+diff --git a/services/resource_coordinator/public/cpp/memory_instrumentation/BUILD.gn b/services/resource_coordinator/public/cpp/memory_instrumentation/BUILD.gn
+index 820928b98e..3dfd494830 100644
+--- a/services/resource_coordinator/public/cpp/memory_instrumentation/BUILD.gn
++++ b/services/resource_coordinator/public/cpp/memory_instrumentation/BUILD.gn
+@@ -33,6 +33,10 @@ component("memory_instrumentation") {
+     sources += [ "os_metrics_linux.cc" ]
+   }
+ 
++  if (is_qnx) {
++    sources += [ "os_metrics_qnx.cc" ]
++  }
++
+   if (is_fuchsia) {
+     sources += [ "os_metrics_fuchsia.cc" ]
+   }
+diff --git a/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_qnx.cc b/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_qnx.cc
+@@ -0,0 +1,154 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics.h"
++
++#include <devctl.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/procfs.h>
++
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/files/scoped_file.h"
++#include "base/numerics/safe_conversions.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/strings/stringprintf.h"
++
++namespace memory_instrumentation {
++
++namespace {
++
++base::ScopedFD OpenAddressSpace(base::ProcessId pid) {
++  if (pid == base::kNullProcessId)
++    pid = base::GetCurrentProcId();
++  if (pid <= 0)
++    return {};
++  const std::string path = base::StringPrintf("/proc/%d/as", pid);
++  return base::ScopedFD(HANDLE_EINTR(open(path.c_str(), O_RDONLY | O_CLOEXEC)));
++}
++
++std::optional<std::vector<procfs_mapinfo>> ReadPages(int fd) {
++  // The number of mappings may change between the size query and the read.
++  constexpr int kExtraMappings = 32;
++  constexpr int kMaxAttempts = 3;
++  for (int attempt = 0; attempt < kMaxAttempts; ++attempt) {
++    int count = 0;
++    if (devctl(fd, DCMD_PROC_PAGEDATA, nullptr, 0, &count) != EOK ||
++        count < 0 ||
++        count > INT_MAX / static_cast<int>(sizeof(procfs_mapinfo)) -
++                    kExtraMappings) {
++      return std::nullopt;
++    }
++    const int capacity = count + kExtraMappings;
++    std::vector<procfs_mapinfo> pages(capacity);
++    const int error = devctl(fd, DCMD_PROC_PAGEDATA, pages.data(),
++                             pages.size() * sizeof(procfs_mapinfo), &count);
++    if (error == ENOSPC || (error == EOK && count >= capacity))
++      continue;
++    if (error != EOK || count < 0)
++      return std::nullopt;
++    pages.resize(count);
++    return pages;
++  }
++  return std::nullopt;
++}
++
++std::string MappedModulePath(int fd, uint64_t address) {
++  struct {
++    procfs_debuginfo info;
++    char extra_path[PATH_MAX];
++  } data{};
++  data.info.vaddr = address;
++  if (devctl(fd, DCMD_PROC_MAPDEBUG, &data, sizeof(data), nullptr) != EOK) {
++    return {};
++  }
++  constexpr size_t kPathOffset = offsetof(procfs_debuginfo, path);
++  const char* path = reinterpret_cast<const char*>(&data) + kPathOffset;
++  const size_t max_length = sizeof(data) - kPathOffset;
++  const auto* end = static_cast<const char*>(memchr(path, '\0', max_length));
++  return end ? std::string(path, end) : std::string();
++}
++
++}  // namespace
++
++bool OSMetrics::FillOSMemoryDump(base::ProcessId pid, mojom::RawOSMemDump* dump) {
++  auto fd = OpenAddressSpace(pid);
++  if (!fd.is_valid())
++    return false;
++  auto pages = ReadPages(fd.get());
++  if (!pages)
++    return false;
++
++  uint64_t resident_bytes = 0;
++  uint64_t private_resident_bytes = 0;
++  for (const auto& page : *pages) {
++    if (!(page.flags & PG_HWMAPPED))
++      continue;
++    resident_bytes += page.size;
++    const unsigned mapping_type = page.flags & MAP_TYPE;
++    if (mapping_type == MAP_PRIVATE || mapping_type == MAP_PRIVATEANON)
++      private_resident_bytes += page.size;
++  }
++  dump->resident_set_kb = base::saturated_cast<uint32_t>(resident_bytes / 1024);
++  dump->platform_private_footprint->private_bytes = private_resident_bytes;
++  return true;
++}
++
++std::vector<mojom::VmRegionPtr> OSMetrics::GetProcessMemoryMaps(
++    base::ProcessId pid) {
++  auto fd = OpenAddressSpace(pid);
++  if (!fd.is_valid())
++    return {};
++  auto pages = ReadPages(fd.get());
++  if (!pages)
++    return {};
++
++  std::vector<mojom::VmRegionPtr> maps;
++  maps.reserve(pages->size());
++  for (const auto& page : *pages) {
++    auto region = mojom::VmRegion::New();
++    region->start_address = page.vaddr;
++    region->size_in_bytes = page.size;
++    if (page.flags & PROT_READ) {
++      region->protection_flags |= mojom::VmRegion::kProtectionFlagsRead;
++    }
++    if (page.flags & PROT_WRITE) {
++      region->protection_flags |= mojom::VmRegion::kProtectionFlagsWrite;
++    }
++    if (page.flags & PROT_EXEC) {
++      region->protection_flags |= mojom::VmRegion::kProtectionFlagsExec;
++    }
++
++    const bool may_share = (page.flags & MAP_TYPE) == MAP_SHARED;
++    if (may_share) {
++      region->protection_flags |= mojom::VmRegion::kProtectionFlagsMayshare;
++    }
++    if (page.flags & MAP_ELF) {
++      region->mapped_file = MappedModulePath(fd.get(), page.vaddr);
++    }
++    if (page.flags & PG_HWMAPPED) {
++      const bool dirty = page.flags & PG_MODIFIED;
++      if (may_share) {
++        region->byte_stats_shared_dirty_resident = dirty ? page.size : 0;
++        region->byte_stats_shared_clean_resident = dirty ? 0 : page.size;
++      } else {
++        region->byte_stats_private_dirty_resident = dirty ? page.size : 0;
++        region->byte_stats_private_clean_resident = dirty ? 0 : page.size;
++      }
++    }
++    maps.push_back(std::move(region));
++  }
++  return maps;
++}
++
++}  // namespace memory_instrumentation

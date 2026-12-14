@@ -1,0 +1,376 @@
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_gl_ozone_egl.cc b/ui/ozone/platform/qnx_screen/qnx_screen_gl_ozone_egl.cc
+index eaa6131e3a..ee6daf4f7e 100644
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_gl_ozone_egl.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_gl_ozone_egl.cc
+@@ -9,6 +9,7 @@
+ #include <cstdio>
+ #include <utility>
+ 
++#include "base/auto_reset.h"
+ #include "base/logging.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/native_library.h"
+@@ -61,6 +62,24 @@ class QnxNativeViewGLSurfaceEGL : public gl::NativeViewGLSurfaceEGL {
+             std::make_unique<QnxScreenVSyncProvider>(vsync_state)),
+         vsync_state_(std::move(vsync_state)) {}
+ 
++  bool Initialize(gl::GLSurfaceFormat format) override {
++    if (resize_buffers_ &&
++        !ResizeQnxScreenWindowBuffers(reinterpret_cast<screen_window_t>(window_),
++                                      size_)) {
++      return false;
++    }
++    return NativeViewGLSurfaceEGL::Initialize(format);
++  }
++
++  bool Resize(const gfx::Size& size,
++              float scale_factor,
++              const gfx::ColorSpace& color_space,
++              bool has_alpha) override {
++    base::AutoReset<bool> resize_buffers(&resize_buffers_, true);
++    return NativeViewGLSurfaceEGL::Resize(size, scale_factor, color_space,
++                                          has_alpha);
++  }
++
+   bool SupportsPostSubBuffer() override { return false; }
+ 
+   gfx::SwapResult SwapBuffers(gl::GLSurface::PresentationCallback callback,
+@@ -131,6 +150,7 @@ class QnxNativeViewGLSurfaceEGL : public gl::NativeViewGLSurfaceEGL {
+     s_last_exit = base::TimeTicks::Now();
+   }
+ 
++  bool resize_buffers_ = false;
+   scoped_refptr<QnxVSyncState> vsync_state_;
+ };
+ 
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_surface_factory.cc b/ui/ozone/platform/qnx_screen/qnx_screen_surface_factory.cc
+index 6f265a36c6..6090157e7d 100644
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_surface_factory.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_surface_factory.cc
+@@ -54,7 +54,10 @@ class QnxScreenCanvas : public SurfaceOzoneCanvas {
+   }
+ 
+   void ResizeCanvas(const gfx::Size& viewport_size, float scale) override {
+-    ResizeCanvasInternal(viewport_size);
++    if (window_ &&
++        ResizeQnxScreenWindowBuffers(window_->screen_window(), viewport_size)) {
++      ResizeCanvasInternal(viewport_size);
++    }
+   }
+ 
+   void PresentCanvas(const gfx::Rect& damage) override {
+@@ -81,11 +84,11 @@ class QnxScreenCanvas : public SurfaceOzoneCanvas {
+     (void)ConsumeQnxScreenFullInvalidateRequest();
+     (void)ConsumeQnxScreenRepaintRequest();
+ 
+-    screen_buffer_t buf[2];
++    screen_buffer_t buf[2] = {};
+     int rc = screen_get_window_property_pv(window_->screen_window(),
+                                            SCREEN_PROPERTY_RENDER_BUFFERS,
+                                            (void**)buf);
+-    if (rc != 0)
++    if (rc != 0 || !buf[0])
+       return;
+ 
+     void* ptr = nullptr;
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_window.cc b/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
+index e176ee7a49..a0426b77bb 100644
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
+@@ -7,11 +7,13 @@
+ #include <screen/screen.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+ 
+ #include "base/command_line.h"
++#include "base/numerics/safe_conversions.h"
+ #include "base/qnx_trace.h"
+ #include "ui/base/cursor/platform_cursor.h"
+ #include "ui/events/event.h"
+@@ -22,6 +24,45 @@ namespace ui {
+ 
+ namespace {
+ int g_next_widget_id = 1;
++constexpr int kWindowBufferCount = 2;
++
++int ToPanelPixels(int value, int logical_size, int physical_size) {
++  return base::ClampRound(static_cast<double>(value) * physical_size /
++                          logical_size);
++}
++}
++
++bool ResizeQnxScreenWindowBuffers(screen_window_t window,
++                                  const gfx::Size& size) {
++  if (!window || size.IsEmpty())
++    return false;
++  int count = 0;
++  int previous[2] = {};
++  if (screen_get_window_property_iv(window, SCREEN_PROPERTY_BUFFER_COUNT,
++                                    &count) != 0 ||
++      screen_get_window_property_iv(window, SCREEN_PROPERTY_BUFFER_SIZE,
++                                    previous) != 0) {
++    return false;
++  }
++  if (count > 0) {
++    if (size == gfx::Size(previous[0], previous[1]))
++      return true;
++    if (screen_destroy_window_buffers(window) != 0)
++      return false;
++  }
++  const auto allocate = [window](const int dimensions[2], int buffers) {
++    return screen_set_window_property_iv(window, SCREEN_PROPERTY_BUFFER_SIZE,
++                                         dimensions) == 0 &&
++           screen_set_window_property_iv(window, SCREEN_PROPERTY_SOURCE_SIZE,
++                                         dimensions) == 0 &&
++           screen_create_window_buffers(window, buffers) == 0;
++  };
++  const int requested[] = {size.width(), size.height()};
++  if (allocate(requested, count > 0 ? count : kWindowBufferCount))
++    return true;
++  if (count > 0)
++    allocate(previous, count);
++  return false;
+ }
+ 
+ QnxScreenWindow::QnxScreenWindow(PlatformWindowDelegate* delegate,
+@@ -41,7 +82,10 @@ QnxScreenWindow::QnxScreenWindow(PlatformWindowDelegate* delegate,
+   int output_w = 1440, output_h = 1440;
+   QnxScreenGetRenderSize(&render_w, &render_h);
+   QnxScreenGetOutputSize(&output_w, &output_h);
+-  bounds_ = gfx::Rect(0, 0, render_w, render_h);
++  display_bounds_ = gfx::Rect(0, 0, render_w, render_h);
++  bounds_ = bounds.IsEmpty() ? display_bounds_ : bounds;
++  bounds_.AdjustToFit(display_bounds_);
++  restore_bounds_ = bounds_;
+   output_w_ = output_w;
+   output_h_ = output_h;
+ 
+@@ -95,10 +139,7 @@ QnxScreenWindow::QnxScreenWindow(PlatformWindowDelegate* delegate,
+   int size[2] = {bounds_.width(), bounds_.height()};
+   if (size[0] <= 0) size[0] = 720;
+   if (size[1] <= 0) size[1] = 720;
+-  int out_size[2] = {output_w_, output_h_};
+-  if (out_size[0] <= 0) out_size[0] = 1440;
+-  if (out_size[1] <= 0) out_size[1] = 1440;
+-  screen_set_window_property_iv(window_, SCREEN_PROPERTY_SIZE, out_size);
++  ApplyBounds(bounds_);
+   screen_set_window_property_iv(window_, SCREEN_PROPERTY_SOURCE_SIZE, size);
+   screen_set_window_property_iv(window_, SCREEN_PROPERTY_BUFFER_SIZE, size);
+ 
+@@ -224,19 +265,41 @@ gfx::Rect QnxScreenWindow::GetBoundsInPixels() const {
+ }
+ 
+ void QnxScreenWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
+-  // Single full-screen browser: content_shell asks to size the window to its
+-  // 800x600 default, which would shrink the on-screen window (SIZE/SOURCE_SIZE)
+-  // to a small patch of the panel while the compositor stays full-size. Ignore
+-  // shrink requests and keep the window pinned to the full display size, so the
+-  // page fills the screen. We still report the pinned bounds so web content
+-  // lays out at full size.
+-  if (window_) {
+-    int size[2] = {bounds_.width(), bounds_.height()};
+-    int out_size[2] = {output_w_, output_h_};
+-    screen_set_window_property_iv(window_, SCREEN_PROPERTY_SIZE, out_size);
+-    screen_set_window_property_iv(window_, SCREEN_PROPERTY_SOURCE_SIZE, size);
++  if (bounds.IsEmpty() || bounds == bounds_)
++    return;
++  const auto previous_state =
++      state_ == PlatformWindowState::kMinimized ? state_before_minimize_ : state_;
++  if (previous_state == PlatformWindowState::kMaximized ||
++      previous_state == PlatformWindowState::kFullScreen) {
++    restore_bounds_ = bounds;
++    return;
++  }
++  const gfx::Point old_origin = bounds_.origin();
++  if (ApplyBounds(bounds)) {
++    restore_bounds_ = bounds_;
++    delegate_->OnBoundsChanged({old_origin != bounds_.origin()});
+   }
+-  delegate_->OnBoundsChanged({/*origin_changed=*/true});
++}
++
++bool QnxScreenWindow::ApplyBounds(const gfx::Rect& bounds) {
++  if (!window_ || bounds.IsEmpty())
++    return false;
++  const int position[] = {
++      ToPanelPixels(bounds.x(), display_bounds_.width(), output_w_),
++      ToPanelPixels(bounds.y(), display_bounds_.height(), output_h_)};
++  const int size[] = {
++      std::max(1, ToPanelPixels(bounds.width(), display_bounds_.width(),
++                                output_w_)),
++      std::max(1, ToPanelPixels(bounds.height(), display_bounds_.height(),
++                                output_h_))};
++  if (screen_set_window_property_iv(window_, SCREEN_PROPERTY_POSITION,
++                                    position) != 0 ||
++      screen_set_window_property_iv(window_, SCREEN_PROPERTY_SIZE, size) != 0 ||
++      screen_flush_context(ctx_, 0) != 0) {
++    return false;
++  }
++  bounds_ = bounds;
++  return true;
+ }
+ 
+ gfx::Rect QnxScreenWindow::GetBoundsInDIP() const {
+@@ -248,6 +311,14 @@ void QnxScreenWindow::SetBoundsInDIP(const gfx::Rect& bounds) {
+ }
+ 
+ void QnxScreenWindow::Show(bool inactive) {
++  if (!window_)
++    return;
++  if (state_ == PlatformWindowState::kMinimized) {
++    const auto alive = weak_factory_.GetWeakPtr();
++    SetWindowState(state_before_minimize_);
++    if (!alive || visible_)
++      return;
++  }
+   visible_ = true;
+   if (window_) {
+     int visible = 1;
+@@ -255,8 +326,7 @@ void QnxScreenWindow::Show(bool inactive) {
+     // Re-assert keyboard focus in case becoming visible/active reset it.
+     if (!inactive)
+       ClaimKeyboardFocus();
+-    int dirty[4] = {0, 0, bounds_.width(), bounds_.height()};
+-    screen_post_window(window_, nullptr, 0, dirty, 0);
++    screen_flush_context(ctx_, 0);
+   }
+ }
+ 
+@@ -284,14 +354,64 @@ void QnxScreenWindow::ReleaseCapture() {}
+ bool QnxScreenWindow::HasCapture() const { return false; }
+ 
+ void QnxScreenWindow::SetFullscreen(bool fullscreen,
+-                                    int64_t target_display_id) {}
++                                    int64_t target_display_id) {
++  if (fullscreen && state_ != PlatformWindowState::kFullScreen) {
++    state_before_fullscreen_ =
++        state_ == PlatformWindowState::kMinimized ? state_before_minimize_
++                                                   : state_;
++    ChangeStateAndBounds(PlatformWindowState::kFullScreen, display_bounds_);
++  } else if (!fullscreen && state_ == PlatformWindowState::kFullScreen) {
++    ChangeStateAndBounds(
++        state_before_fullscreen_,
++        state_before_fullscreen_ == PlatformWindowState::kMaximized
++            ? display_bounds_ : restore_bounds_);
++  }
++}
++
++void QnxScreenWindow::Maximize() {
++  ChangeStateAndBounds(PlatformWindowState::kMaximized, display_bounds_);
++}
+ 
+-void QnxScreenWindow::Maximize() {}
+-void QnxScreenWindow::Minimize() {}
+-void QnxScreenWindow::Restore() {}
++void QnxScreenWindow::Minimize() {
++  if (state_ == PlatformWindowState::kMinimized)
++    return;
++  state_before_minimize_ = state_;
++  Hide();
++  SetWindowState(PlatformWindowState::kMinimized);
++}
++
++void QnxScreenWindow::Restore() {
++  if (state_ == PlatformWindowState::kMinimized) {
++    Show(false);
++    return;
++  }
++  ChangeStateAndBounds(PlatformWindowState::kNormal, restore_bounds_);
++}
+ 
+ PlatformWindowState QnxScreenWindow::GetPlatformWindowState() const {
+-  return PlatformWindowState::kNormal;
++  return state_;
++}
++
++void QnxScreenWindow::ChangeStateAndBounds(PlatformWindowState state,
++                                          const gfx::Rect& bounds) {
++  const gfx::Rect previous_bounds = bounds_;
++  const bool was_minimized = state_ == PlatformWindowState::kMinimized;
++  if (!ApplyBounds(bounds))
++    return;
++  const auto alive = weak_factory_.GetWeakPtr();
++  SetWindowState(state);
++  if (alive && state_ == state && previous_bounds != bounds_)
++    delegate_->OnBoundsChanged({previous_bounds.origin() != bounds_.origin()});
++  if (alive && was_minimized && state_ == state && !visible_)
++    Show(false);
++}
++
++void QnxScreenWindow::SetWindowState(PlatformWindowState state) {
++  if (state_ == state)
++    return;
++  const auto previous = state_;
++  state_ = state;
++  delegate_->OnWindowStateChanged(previous, state_);
+ }
+ 
+ void QnxScreenWindow::Activate() {}
+@@ -301,10 +421,13 @@ bool QnxScreenWindow::ShouldUseNativeFrame() const { return false; }
+ void QnxScreenWindow::SetCursor(scoped_refptr<PlatformCursor> cursor) {}
+ void QnxScreenWindow::MoveCursorTo(const gfx::Point& location) {}
+ void QnxScreenWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {}
+-void QnxScreenWindow::SetRestoredBoundsInDIP(const gfx::Rect& bounds) {}
++void QnxScreenWindow::SetRestoredBoundsInDIP(const gfx::Rect& bounds) {
++  if (!bounds.IsEmpty())
++    restore_bounds_ = bounds;
++}
+ 
+ gfx::Rect QnxScreenWindow::GetRestoredBoundsInDIP() const {
+-  return bounds_;
++  return restore_bounds_;
+ }
+ 
+ void QnxScreenWindow::SetWindowIcons(const gfx::ImageSkia& window_icon,
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_window.h b/ui/ozone/platform/qnx_screen/qnx_screen_window.h
+index fb55375742..01bbd0de3a 100644
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_window.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_window.h
+@@ -6,6 +6,7 @@
+ 
+ #include <screen/screen.h>
+ 
++#include "base/memory/weak_ptr.h"
+ #include "ui/events/platform/platform_event_dispatcher.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_widget_types.h"
+@@ -16,6 +17,8 @@ namespace ui {
+ 
+ class QnxScreenWindowManager;
+ 
++bool ResizeQnxScreenWindowBuffers(screen_window_t window, const gfx::Size& size);
++
+ class QnxScreenWindow : public PlatformWindow, public PlatformEventDispatcher {
+  public:
+   QnxScreenWindow(PlatformWindowDelegate* delegate,
+@@ -73,17 +76,26 @@ class QnxScreenWindow : public PlatformWindow, public PlatformEventDispatcher {
+   // Point this window's group keyboard focus at the window so QNX delivers
+   // SCREEN_EVENT_KEYBOARD events to it. Safe to call repeatedly.
+   void ClaimKeyboardFocus();
++  bool ApplyBounds(const gfx::Rect& bounds);
++  void ChangeStateAndBounds(PlatformWindowState state, const gfx::Rect& bounds);
++  void SetWindowState(PlatformWindowState state);
+ 
+   PlatformWindowDelegate* delegate_;
+   QnxScreenWindowManager* manager_;
+   screen_context_t ctx_;
+   screen_window_t window_ = nullptr;
+   gfx::Rect bounds_;
++  gfx::Rect display_bounds_;
++  gfx::Rect restore_bounds_;
++  PlatformWindowState state_ = PlatformWindowState::kNormal;
++  PlatformWindowState state_before_minimize_ = PlatformWindowState::kNormal;
++  PlatformWindowState state_before_fullscreen_ = PlatformWindowState::kNormal;
+   int output_w_ = 1440;
+   int output_h_ = 1440;
+   bool visible_ = false;
+   gfx::AcceleratedWidget widget_;
+   char group_name_[64] = {0};
++  base::WeakPtrFactory<QnxScreenWindow> weak_factory_{this};
+ };
+ 
+ }  // namespace ui

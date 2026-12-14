@@ -1,0 +1,17 @@
+{
+  "name": "berrycore",
+  "displayName": "BerryCore Terminal",
+  "publisher": "cyberberry",
+  "version": "1.0.0",
+  "engines": { "vscode": "^1.88.1" },
+  "extensionKind": ["workspace"],
+  "main": "./extension.cjs",
+  "activationEvents": ["onTerminalProfile:cyberberry.berrycore.shell"],
+  "contributes": {
+    "terminal": {
+      "profiles": [
+        { "id": "cyberberry.berrycore.shell", "title": "BerryCore", "icon": "terminal" }
+      ]
+    }
+  }
+}

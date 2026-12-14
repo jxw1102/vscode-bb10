@@ -1,0 +1,90 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 91e2f50..ba9e0aa 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -225,6 +225,12 @@ target(link_target_type, "ffmpeg_internal") {
+ 
+   # So we can append below and assume they're defined.
+   cflags = []
++  if (is_qnx) {
++    cflags += [
++      "-include",
++      rebase_path("compat/qnx_config.h", root_build_dir),
++    ]
++  }
+   ldflags = []
+   libs = []
+   deps = [
+@@ -345,12 +351,14 @@ target(link_target_type, "ffmpeg_internal") {
+       # must be the first in the runtime symbol lookup order (among
+       # all unwinder-providing libraries).
+ 
+-      # librt for clock_gettime on precise
+       libs += [
+         "m",
+         "z",
+-        "rt",
+       ]
++      if (!is_qnx) {
++        # BlackBerry 10 provides clock_gettime in libc.
++        libs += [ "rt" ]
++      }
+     }
+     if (is_component_ffmpeg) {
+       # Export all symbols when building as component.
+diff --git a/ffmpeg_generated.gni b/ffmpeg_generated.gni
+index 05965c3..506c79b 100644
+--- a/ffmpeg_generated.gni
++++ b/ffmpeg_generated.gni
+@@ -12,7 +12,7 @@ ffmpeg_c_sources = []
+ ffmpeg_gas_sources = []
+ ffmpeg_asm_sources = []
+ 
+-use_linux_config = is_linux || is_chromeos || is_fuchsia
++use_linux_config = is_linux || is_chromeos || is_fuchsia || is_qnx
+ 
+ if ((is_android && current_cpu == "arm" && arm_use_neon) || (is_android && current_cpu == "arm64") || (is_android && current_cpu == "x64") || (is_android && current_cpu == "x86") || (is_apple) || (is_win) || (use_linux_config)) {
+   ffmpeg_c_sources += [
+diff --git a/ffmpeg_options.gni b/ffmpeg_options.gni
+index d76b867..9b34074 100644
+--- a/ffmpeg_options.gni
++++ b/ffmpeg_options.gni
+@@ -65,7 +65,7 @@ if (current_cpu == "x86") {
+ os_config = current_os
+ if ((is_linux || is_chromeos) && is_msan) {
+   os_config = "linux-noasm"
+-} else if (is_chromeos || is_fuchsia) {
++} else if (is_chromeos || is_fuchsia || is_qnx) {
+   os_config = "linux"
+ } else if (is_win && !is_clang) {
+   os_config = "win-msvc"
+diff --git a/compat/qnx_config.h b/compat/qnx_config.h
+new file mode 100644
+index 0000000..d6c1dd2
+--- /dev/null
++++ b/compat/qnx_config.h
+@@ -0,0 +1,24 @@
++// Use Chromium's generated codec configuration with the BB10 SDK capabilities.
++#ifndef FFMPEG_COMPAT_QNX_CONFIG_H
++#define FFMPEG_COMPAT_QNX_CONFIG_H
++
++#include "config.h"
++
++#undef OS_NAME
++#define OS_NAME qnx
++#undef HAVE_ASM_HWCAP_H
++#define HAVE_ASM_HWCAP_H 0
++#undef HAVE_ASM_TYPES_H
++#define HAVE_ASM_TYPES_H 0
++#undef HAVE_LINUX_PERF_EVENT_H
++#define HAVE_LINUX_PERF_EVENT_H 0
++#undef HAVE_SYS_SOUNDCARD_H
++#define HAVE_SYS_SOUNDCARD_H 0
++#undef HAVE_GETAUXVAL
++#define HAVE_GETAUXVAL 0
++#undef HAVE_SCHED_GETAFFINITY
++#define HAVE_SCHED_GETAFFINITY 0
++#undef HAVE_STRUCT_STAT_ST_MTIM_TV_NSEC
++#define HAVE_STRUCT_STAT_ST_MTIM_TV_NSEC 0
++
++#endif  // FFMPEG_COMPAT_QNX_CONFIG_H

@@ -1,0 +1,26 @@
+--- a/shell/app/electron_main_linux.cc
++++ b/shell/app/electron_main_linux.cc
+@@ -17,6 +17,23 @@
+ #include "shell/app/uv_stdio_fix.h"
+ #include "shell/common/electron_command_line.h"
+ #include "shell/common/electron_constants.h"
++
++#if defined(__QNXNTO__)
++// The BB10 SDK's fortified inline can emit a weak out-of-line strncpy
++// that branches to itself. Supply the normal NUL-padding implementation
++// under a separate C++ name to avoid re-entering the SDK inline.
++extern "C" char* Bb10Strncpy(char*, const char*, size_t) asm("strncpy");
++extern "C" char* Bb10Strncpy(char* dst, const char* src, size_t count) {
++  size_t i = 0;
++  while (i < count && src[i] != '\0') {
++    dst[i] = src[i];
++    ++i;
++  }
++  while (i < count)
++    dst[i++] = '\0';
++  return dst;
++}
++#endif
+ 
+ namespace {
+ 

@@ -1,0 +1,17 @@
+{
+  "abi": "eabi",
+  "arch": "arm",
+  "data-layout": "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64",
+  "dynamic-linking": true,
+  "env": "bb10",
+  "features": "+v7,+thumb2,+vfp3d16,-neon",
+  "linker": "/out/bin/arm-blackberry-qnx8eabi-gcc",
+  "linker-flavor": "gnu-cc",
+  "llvm-floatabi": "soft",
+  "llvm-target": "armv7-unknown-nto-eabi",
+  "max-atomic-width": 64,
+  "os": "nto",
+  "target-family": ["unix"],
+  "target-pointer-width": 32,
+  "vendor": "blackberry"
+}

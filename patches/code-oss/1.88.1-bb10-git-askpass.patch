@@ -1,0 +1,103 @@
+diff --git a/extensions/git/src/askpass-main.ts b/extensions/git/src/askpass-main.ts
+index c2f5916..63f3664 100644
+--- a/extensions/git/src/askpass-main.ts
++++ b/extensions/git/src/askpass-main.ts
+@@ -13,7 +13,9 @@ function fatal(err: any): void {
+ }
+ 
+ function main(argv: string[]): void {
+-	if (!process.env['VSCODE_GIT_ASKPASS_PIPE']) {
++	const isQNX = (process.platform as string) === 'qnx';
++	const output = isQNX ? process.stdout.fd : process.env['VSCODE_GIT_ASKPASS_PIPE'];
++	if (output === undefined || output === '') {
+ 		return fatal('Missing pipe');
+ 	}
+ 
+@@ -29,8 +31,11 @@ function main(argv: string[]): void {
+ 		return fatal('Skip silent fetch commands');
+ 	}
+ 
+-	const output = process.env['VSCODE_GIT_ASKPASS_PIPE'] as string;
+ 	const askpassType = process.env['VSCODE_GIT_ASKPASS_TYPE'] as 'https' | 'ssh';
++	if (isQNX) {
++		// The native launcher forwards the original prompt as one argument.
++		argv = argv.slice(0, 2).concat((argv[2] ?? '').trim().split(/\s+/));
++	}
+ 
+ 	// HTTPS (username | password), SSH (passphrase | authenticity)
+ 	const request = askpassType === 'https' ? argv[2] : argv[3];
+diff --git a/extensions/git/src/askpass.ts b/extensions/git/src/askpass.ts
+index 5d99534..c6c3ffc 100644
+--- a/extensions/git/src/askpass.ts
++++ b/extensions/git/src/askpass.ts
+@@ -25,18 +25,20 @@ export class Askpass implements IIPCHandler, ITerminalEnvironmentProvider {
+ 			this.disposable = ipc.registerHandler('askpass', this);
+ 		}
+ 
++		const isQNX = (process.platform as string) === 'qnx';
++		const runtimeBin = path.join(path.dirname(process.execPath), 'bin');
+ 		this.env = {
+ 			// GIT_ASKPASS
+-			GIT_ASKPASS: path.join(__dirname, this.ipc ? 'askpass.sh' : 'askpass-empty.sh'),
++			GIT_ASKPASS: isQNX ? path.join(runtimeBin, 'git-askpass') : path.join(__dirname, this.ipc ? 'askpass.sh' : 'askpass-empty.sh'),
+ 			// VSCODE_GIT_ASKPASS
+ 			VSCODE_GIT_ASKPASS_NODE: process.execPath,
+ 			VSCODE_GIT_ASKPASS_EXTRA_ARGS: '',
+-			VSCODE_GIT_ASKPASS_MAIN: path.join(__dirname, 'askpass-main.js'),
++			VSCODE_GIT_ASKPASS_MAIN: isQNX && !this.ipc ? '' : path.join(__dirname, 'askpass-main.js'),
+ 		};
+ 
+ 		this.sshEnv = {
+ 			// SSH_ASKPASS
+-			SSH_ASKPASS: path.join(__dirname, this.ipc ? 'ssh-askpass.sh' : 'ssh-askpass-empty.sh'),
++			SSH_ASKPASS: isQNX ? path.join(runtimeBin, 'ssh-askpass') : path.join(__dirname, this.ipc ? 'ssh-askpass.sh' : 'ssh-askpass-empty.sh'),
+ 			SSH_ASKPASS_REQUIRE: 'force',
+ 		};
+ 	}
+diff --git a/extensions/git/src/ipc/ipcServer.ts b/extensions/git/src/ipc/ipcServer.ts
+index a7142fe..72f6f51 100644
+--- a/extensions/git/src/ipc/ipcServer.ts
++++ b/extensions/git/src/ipc/ipcServer.ts
+@@ -17,6 +17,17 @@ function getIPCHandlePath(id: string): string {
+ 		return `\\\\.\\pipe\\vscode-git-${id}-sock`;
+ 	}
+ 
++	if ((process.platform as string) === 'qnx') {
++		// BB10 app data paths are long and sockaddr_un.sun_path holds 104 bytes.
++		const name = `g-${id}`;
++		const preferred = path.join(process.env['XDG_RUNTIME_DIR'] || os.tmpdir(), name);
++		const socket = Buffer.byteLength(preferred) < 104 ? preferred : path.join(os.tmpdir(), name);
++		if (Buffer.byteLength(socket) >= 104) {
++			throw new Error('The BB10 Git socket path exceeds 103 bytes.');
++		}
++		return socket;
++	}
++
+ 	if (process.platform !== 'darwin' && process.env['XDG_RUNTIME_DIR']) {
+ 		return path.join(process.env['XDG_RUNTIME_DIR'] as string, `vscode-git-${id}.sock`);
+ 	}
+@@ -52,8 +63,7 @@ export async function createIPCServer(context?: string): Promise<IPCServer> {
+ 	return new Promise((c, e) => {
+ 		try {
+ 			server.on('error', err => e(err));
+-			server.listen(ipcHandlePath);
+-			c(new IPCServer(server, ipcHandlePath));
++			server.listen(ipcHandlePath, () => c(new IPCServer(server, ipcHandlePath)));
+ 		} catch (err) {
+ 			e(err);
+ 		}
+@@ -120,7 +130,13 @@ export class IPCServer implements IIPCServer, ITerminalEnvironmentProvider, Disp
+ 		this.server.close();
+ 
+ 		if (this._ipcHandlePath && process.platform !== 'win32') {
+-			fs.unlinkSync(this._ipcHandlePath);
++			try {
++				fs.unlinkSync(this._ipcHandlePath);
++			} catch (error) {
++				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
++					throw error;
++				}
++			}
+ 		}
+ 	}
+ }

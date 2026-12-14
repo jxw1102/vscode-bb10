@@ -1,0 +1,21 @@
+diff --git a/cpp/palettes/tones.cc b/cpp/palettes/tones.cc
+--- a/cpp/palettes/tones.cc
++++ b/cpp/palettes/tones.cc
+@@ -15,6 +15,8 @@
+  */
+ 
+ #include "cpp/palettes/tones.h"
++
++#include <cmath>
+ 
+ #include "cpp/cam/cam.h"
+ #include "cpp/cam/hct.h"
+@@ -67,7 +69,7 @@
+     // case where requested chroma is 16.51, and the closest chroma is 16.49.
+     // Error is minimized, but when rounded and displayed, requested chroma
+     // is 17, key color's chroma is 16.
+-    if (round(chroma) == round(smallest_delta_hct.get_chroma())) {
++    if (std::round(chroma) == std::round(smallest_delta_hct.get_chroma())) {
+       return smallest_delta_hct;
+     }
+     Hct hct_add(hue, chroma, start_tone + delta);

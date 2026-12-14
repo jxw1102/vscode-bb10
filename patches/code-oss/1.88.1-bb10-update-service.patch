@@ -1,0 +1,10 @@
+--- a/src/vs/code/electron-main/app.ts
++++ b/src/vs/code/electron-main/app.ts
+@@ -1017,6 +1017,7 @@
+ 				services.set(IUpdateService, new SyncDescriptor(Win32UpdateService));
+ 				break;
+ 
++			case 'qnx': // Code - OSS ships without an update feed.
+ 			case 'linux':
+ 				if (isLinuxSnap) {
+ 					services.set(IUpdateService, new SyncDescriptor(SnapUpdateService, [process.env['SNAP'], process.env['SNAP_REVISION']]));

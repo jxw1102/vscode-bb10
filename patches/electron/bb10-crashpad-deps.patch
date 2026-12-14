@@ -1,0 +1,34 @@
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -527,5 +527,12 @@
+   }
+ 
++  if (is_qnx) {
++    deps += [
++      "//components/upload_list",
++      "//third_party/crashpad/crashpad/client:common",
++    ]
++  }
++
+   configs += [ "//electron/build/config:mas_build" ]
+ 
+   sources = filenames.lib_sources
+--- a/shell/browser/api/electron_api_crash_reporter.cc
++++ b/shell/browser/api/electron_api_crash_reporter.cc
+@@ -40,12 +40,15 @@
+ #include "third_party/crashpad/crashpad/client/crashpad_info.h"  // nogncheck
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_QNX)
++#include "components/upload_list/combining_upload_list.h"
++#endif
++
+ #if BUILDFLAG(IS_LINUX)
+ #include "base/containers/span.h"
+ #include "base/files/file_util.h"
+ #include "base/uuid.h"
+ #include "components/crash/core/common/crash_keys.h"
+-#include "components/upload_list/combining_upload_list.h"
+ #include "v8/include/v8-wasm-trap-handler-posix.h"
+ #include "v8/include/v8.h"
+ #endif

@@ -1,0 +1,40 @@
+diff --git a/src/vs/base/node/shell.ts b/src/vs/base/node/shell.ts
+index 9da701f..3288614 100644
+--- a/src/vs/base/node/shell.ts
++++ b/src/vs/base/node/shell.ts
+@@ -48,12 +48,12 @@ function getSystemShellUnixLike(os: platform.OperatingSystem, env: platform.IPro
+ 			}
+ 
+ 			if (!unixLikeTerminal) {
+-				unixLikeTerminal = 'sh';
++				unixLikeTerminal = platform.isQNX ? '/bin/sh' : 'sh';
+ 			}
+ 
+ 			// Some systems have $SHELL set to /bin/false which breaks the terminal
+ 			if (unixLikeTerminal === '/bin/false') {
+-				unixLikeTerminal = '/bin/bash';
++				unixLikeTerminal = platform.isQNX ? '/bin/sh' : '/bin/bash';
+ 			}
+ 		}
+ 		_TERMINAL_DEFAULT_SHELL_UNIX_LIKE = unixLikeTerminal;
+diff --git a/src/vs/platform/terminal/node/terminalProfiles.ts b/src/vs/platform/terminal/node/terminalProfiles.ts
+index 5272063..7c3adff 100644
+--- a/src/vs/platform/terminal/node/terminalProfiles.ts
++++ b/src/vs/platform/terminal/node/terminalProfiles.ts
+@@ -411,10 +411,13 @@ async function detectAvailableUnixProfiles(
+ 	const detectedProfiles: Map<string, IUnresolvedTerminalProfile> = new Map();
+ 
+ 	// Add non-quick launch profiles
+-	if (includeDetectedProfiles && await fsProvider.existsFile(Constants.UnixShellsPath)) {
+-		const contents = (await fsProvider.readFile(Constants.UnixShellsPath)).toString();
++	if (includeDetectedProfiles) {
++		const fallbackShells = isQNX ? ['/bin/sh'] : [];
++		const shells = await fsProvider.existsFile(Constants.UnixShellsPath)
++			? testPaths ?? (await fsProvider.readFile(Constants.UnixShellsPath)).toString().split('\n')
++			: fallbackShells;
+ 		const profiles = (
+-			(testPaths || contents.split('\n'))
++			shells
+ 				.map(e => {
+ 					const index = e.indexOf('#');
+ 					return index === -1 ? e : e.substring(0, index);

@@ -1,0 +1,13 @@
+diff --git a/src/trace_processor/util/regex.h b/src/trace_processor/util/regex.h
+index 120e4c9..167af55 100644
+--- a/src/trace_processor/util/regex.h
++++ b/src/trace_processor/util/regex.h
+@@ -48,7 +48,7 @@ class Regex {
+       regfree(&regex_.value());
+     }
+   }
+-  Regex(Regex&) = delete;
++  Regex(const Regex&) = delete;
+   Regex(Regex&& other) {
+     regex_ = std::move(other.regex_);
+     other.regex_ = std::nullopt;

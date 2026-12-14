@@ -1,0 +1,15 @@
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -5990,6 +5990,12 @@
+       std::move(service_worker_container_info), document_token_,
+       devtools_navigation_token_);
+   QNX_TRACE_MSG("QNX:NR:postRFHI_Commit\n");
++#if BUILDFLAG(IS_QNX)
++  // Deferred navigation owns timing, spare process notification and console
++  // delivery. It may have sent the IPC synchronously or still be awaiting bind.
++  if (qnx_pending_commit_ || qnx_commit_post_send_done_)
++    return;
++#endif
+   UpdateNavigationHandleTimingsOnCommitSent();
+ 
+   // Give SpareRenderProcessHostManager a heads-up about the most recently used

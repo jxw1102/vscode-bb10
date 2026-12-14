@@ -1,0 +1,100 @@
+--- a/shell/common/electron_paths.h
++++ b/shell/common/electron_paths.h
+@@ -30,7 +30,7 @@
+   DIR_RECENT,  // Directory where recent files live
+ #endif
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_QNX)
+   DIR_APP_DATA,  // Application Data directory under the user profile.
+ #endif
+ 
+--- a/shell/browser/electron_browser_context.h
++++ b/shell/browser/electron_browser_context.h
+@@ -9,6 +9,7 @@
+ #include <memory>
+ #include <string>
+ #include <string_view>
++#include <tuple>
+ #include <variant>
+ #include <vector>
+ #include "base/memory/raw_ptr.h"
+@@ -87,7 +88,10 @@
+           location_{file_path.AsUTF8Unsafe()},
+           in_memory_{false} {}
+ 
+-    friend auto operator<=>(const PartitionKey&, const PartitionKey&) = default;
++    friend bool operator<(const PartitionKey& left, const PartitionKey& right) {
++      return std::tie(left.type_, left.location_, left.in_memory_) <
++             std::tie(right.type_, right.location_, right.in_memory_);
++    }
+ 
+    private:
+     enum class Type { Partition, Path };
+--- a/shell/browser/api/electron_api_desktop_capturer.cc
++++ b/shell/browser/api/electron_api_desktop_capturer.cc
+@@ -342,8 +342,7 @@
+     std::vector<DesktopCapturer::Source> window_sources;
+     window_sources.reserve(list->GetSourceCount());
+     for (int i = 0; i < list->GetSourceCount(); i++) {
+-      window_sources.emplace_back(list->GetSource(i), std::string(),
+-                                  fetch_window_icons_);
++      window_sources.push_back({list->GetSource(i), {}, fetch_window_icons_});
+     }
+     std::move(window_sources.begin(), window_sources.end(),
+               std::back_inserter(captured_sources_));
+@@ -355,7 +354,7 @@
+     std::vector<DesktopCapturer::Source> screen_sources;
+     screen_sources.reserve(list->GetSourceCount());
+     for (int i = 0; i < list->GetSourceCount(); i++) {
+-      screen_sources.emplace_back(list->GetSource(i), std::string());
++      screen_sources.push_back({list->GetSource(i), {}});
+     }
+ #if BUILDFLAG(IS_WIN)
+     // Gather the same unique screen IDs used by the electron.screen API in
+--- a/shell/browser/api/electron_api_app.h
++++ b/shell/browser/api/electron_api_app.h
+@@ -196,7 +196,7 @@
+   std::string GetSystemLocale(gin_helper::ErrorThrower thrower) const;
+   void OnSecondInstance(const base::CommandLine& cmd,
+                         const base::FilePath& cwd,
+-                        const std::vector<const uint8_t> additional_data);
++                        const std::vector<uint8_t> additional_data);
+   bool HasSingleInstanceLock() const;
+   bool RequestSingleInstanceLock(gin::Arguments* args);
+   void ReleaseSingleInstanceLock();
+--- a/shell/browser/api/electron_api_app.cc
++++ b/shell/browser/api/electron_api_app.cc
+@@ -471,10 +471,10 @@
+     const base::RepeatingCallback<
+         void(const base::CommandLine& command_line,
+              const base::FilePath& current_directory,
+-             const std::vector<const uint8_t> additional_data)>& callback,
++             const std::vector<uint8_t> additional_data)>& callback,
+     const base::CommandLine& cmd,
+     const base::FilePath& cwd,
+-    const std::vector<const uint8_t> additional_data) {
++    const std::vector<uint8_t> additional_data) {
+   // Make sure the callback is called after app gets ready.
+   if (Browser::Get()->is_ready()) {
+     callback.Run(cmd, cwd, std::move(additional_data));
+@@ -1055,7 +1055,7 @@
+ 
+ void App::OnSecondInstance(const base::CommandLine& cmd,
+                            const base::FilePath& cwd,
+-                           const std::vector<const uint8_t> additional_data) {
++                           const std::vector<uint8_t> additional_data) {
+   v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
+   v8::HandleScope handle_scope(isolate);
+   v8::Local<v8::Value> data_value =
+--- a/shell/browser/lib/bluetooth_chooser.cc
++++ b/shell/browser/lib/bluetooth_chooser.cc
+@@ -137,7 +137,7 @@
+   std::vector<electron::BluetoothChooser::DeviceInfo> vec;
+   vec.reserve(device_map_.size());
+   for (const auto& [device_id, device_name] : device_map_)
+-    vec.emplace_back(device_id, device_name);
++    vec.push_back({device_id, device_name});
+   return vec;
+ }
+ 

@@ -1,0 +1,32 @@
+diff --git a/third_party/unrar/src/unicode.cpp b/third_party/unrar/src/unicode.cpp
+index 48d7bb2fc4..b819e6ff98 100644
+--- a/third_party/unrar/src/unicode.cpp
++++ b/third_party/unrar/src/unicode.cpp
+@@ -1,4 +1,5 @@
+ #include "rar.hpp"
++#include <cwctype>
+ #define MBFUNCTIONS
+ 
+ #if defined(_UNIX) && defined(MBFUNCTIONS)
+@@ -429,8 +430,8 @@ int wcsicomp(const wchar *s1,const wchar *s2)
+ #else
+   while (true)
+   {
+-    wchar u1 = towupper(*s1);
+-    wchar u2 = towupper(*s2);
++    wchar u1 = (std::towupper)(*s1);
++    wchar u2 = (std::towupper)(*s2);
+     if (u1 != u2)
+       return u1 < u2 ? -1 : 1;
+     if (*s1==0)
+@@ -457,8 +458,8 @@ int wcsnicomp(const wchar *s1,const wchar *s2,size_t n)
+     return 0;
+   while (true)
+   {
+-    wchar u1 = towupper(*s1);
+-    wchar u2 = towupper(*s2);
++    wchar u1 = (std::towupper)(*s1);
++    wchar u2 = (std::towupper)(*s2);
+     if (u1 != u2)
+       return u1 < u2 ? -1 : 1;
+     if (*s1==0 || --n==0)

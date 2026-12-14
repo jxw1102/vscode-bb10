@@ -1,0 +1,38 @@
+diff --git a/src/common/mathutil.cpp b/src/common/mathutil.cpp
+--- a/src/common/mathutil.cpp
++++ b/src/common/mathutil.cpp
+@@ -54,10 +54,10 @@
+     const float exp_p =
+         std::max<float>(-g_sharedexp_bias - 1, floor(log(max_c))) + 1 + g_sharedexp_bias;
+     const int max_s = static_cast<int>(
+-        floor((max_c / (pow(2.0f, exp_p - g_sharedexp_biased_mantissabits))) + 0.5f));
++        floor((max_c / (::powf(2.0f, exp_p - g_sharedexp_biased_mantissabits))) + 0.5f));
+     const int exp_s =
+-        static_cast<int>((max_s < pow(2.0f, g_sharedexp_mantissabits)) ? exp_p : exp_p + 1);
+-    const float pow2_exp = pow(2.0f, static_cast<float>(exp_s) - g_sharedexp_biased_mantissabits);
++        static_cast<int>((max_s < ::powf(2.0f, g_sharedexp_mantissabits)) ? exp_p : exp_p + 1);
++    const float pow2_exp = ::powf(2.0f, static_cast<float>(exp_s) - g_sharedexp_biased_mantissabits);
+ 
+     RGB9E5Data output;
+     output.R = static_cast<unsigned int>(floor((red_c / pow2_exp) + 0.5f));
+diff --git a/src/libANGLE/queryconversions.cpp b/src/libANGLE/queryconversions.cpp
+--- a/src/libANGLE/queryconversions.cpp
++++ b/src/libANGLE/queryconversions.cpp
+@@ -47,7 +47,7 @@
+             case GL_CURRENT_COLOR:
+                 return clampCast<QueryT>(ExpandFloatToInteger(static_cast<GLfloat>(value)));
+             default:
+-                return clampCast<QueryT>(std::round(value));
++                return clampCast<QueryT>(::roundf(static_cast<float>(value)));
+         }
+     }
+ 
+@@ -70,7 +70,7 @@
+         // a valid enum and negative tests fail. But converting to int
+         // and then to final unsigned int gives us 4294967295 (0xffffffff)
+         // which is what we want.
+-        return static_cast<NativeT>(static_cast<GLint64>(std::round(value)));
++        return static_cast<NativeT>(static_cast<GLint64>(::roundf(static_cast<float>(value))));
+     }
+ 
+     return static_cast<NativeT>(value);

@@ -1,0 +1,280 @@
+diff --git a/ui/shell_dialogs/BUILD.gn b/ui/shell_dialogs/BUILD.gn
+--- a/ui/shell_dialogs/BUILD.gn
++++ b/ui/shell_dialogs/BUILD.gn
+@@ -45,6 +45,10 @@
+     sources += [ "shell_dialog_stub.cc" ]
+   }
+ 
++  if (is_qnx) {
++    sources += [ "select_file_dialog_qnx.cc" ]
++  }
++
+   if (is_linux && !is_castos) {
+     sources += [
+       "select_file_dialog_linux.cc",
+diff --git a/ui/shell_dialogs/select_file_dialog.h b/ui/shell_dialogs/select_file_dialog.h
+--- a/ui/shell_dialogs/select_file_dialog.h
++++ b/ui/shell_dialogs/select_file_dialog.h
+@@ -213,6 +213,12 @@
+                   const GURL* caller = nullptr);
+   bool HasMultipleFileTypeChoices();
+ 
++#if BUILDFLAG(IS_QNX)
++  virtual void SetPickerOptions(const std::string& button_label,
++                                bool show_hidden,
++                                bool confirm_overwrite) {}
++#endif
++
+  protected:
+   friend class base::RefCountedThreadSafe<SelectFileDialog>;
+ 
+diff --git a/ui/shell_dialogs/select_file_dialog_qnx.cc b/ui/shell_dialogs/select_file_dialog_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/ui/shell_dialogs/select_file_dialog_qnx.cc
+@@ -0,0 +1,245 @@
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/shell_dialogs/select_file_dialog.h"
++
++#include <fcntl.h>
++#include <spawn.h>
++#include <unistd.h>
++
++#include <string_view>
++#include <utility>
++
++#include "base/base_paths.h"
++#include "base/files/scoped_file.h"
++#include "base/functional/bind.h"
++#include "base/path_service.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/process/process.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/thread_pool.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++
++extern char** environ;
++
++namespace ui {
++namespace {
++
++constexpr int kShowHidden = 1 << 0;
++constexpr int kAllowNewFolder = 1 << 1;
++constexpr int kSkipOverwriteConfirmation = 1 << 2;
++
++struct SelectionResult {
++  std::vector<base::FilePath> files;
++  int filter = 0;
++};
++
++SelectionResult ParseSelection(std::string_view fields) {
++  SelectionResult result;
++  if (fields.empty() || fields.back() != '\0')
++    return {};
++  const size_t filter_end = fields.find('\0');
++  if (!base::StringToInt(std::string(fields.substr(0, filter_end)),
++                         &result.filter)) {
++    return {};
++  }
++  fields.remove_prefix(filter_end + 1);
++  while (!fields.empty()) {
++    const size_t separator = fields.find('\0');
++    const base::FilePath path{std::string(fields.substr(0, separator))};
++    if (!path.IsAbsolute())
++      return {};
++    result.files.push_back(path);
++    fields.remove_prefix(separator + 1);
++  }
++  return result;
++}
++
++SelectionResult RunFilePicker(std::vector<std::string> arguments) {
++  base::FilePath executable_dir;
++  if (!base::PathService::Get(base::DIR_EXE, &executable_dir))
++    return {};
++  arguments.insert(arguments.begin(),
++                   executable_dir.Append("bin/bb10-file-picker").value());
++  std::vector<char*> argv;
++  argv.reserve(arguments.size() + 1);
++  for (std::string& argument : arguments) {
++    if (argument.find('\0') != std::string::npos)
++      return {};
++    argv.push_back(argument.data());
++  }
++  argv.push_back(nullptr);
++
++  int pipe_fds[2];
++  if (pipe(pipe_fds) != 0)
++    return {};
++  base::ScopedFD input(pipe_fds[0]);
++  base::ScopedFD output(pipe_fds[1]);
++  const base::ScopedFD null_fd(open("/dev/null", O_RDWR | O_CLOEXEC));
++  if (!null_fd.is_valid() || fcntl(input.get(), F_SETFD, FD_CLOEXEC) < 0 ||
++      fcntl(output.get(), F_SETFD, FD_CLOEXEC) < 0) {
++    return {};
++  }
++
++  const int child_fds[] = {null_fd.get(), output.get(), null_fd.get()};
++  struct inheritance inherit = {};
++  const pid_t pid =
++      spawn(argv[0], 3, child_fds, &inherit, argv.data(), environ);
++  if (pid < 0)
++    return {};
++  output.reset();
++
++  std::string result;
++  bool read_to_end = false;
++  char buffer[4096];
++  for (;;) {
++    const ssize_t count = HANDLE_EINTR(read(input.get(), buffer, sizeof(buffer)));
++    if (count < 0)
++      break;
++    if (count == 0) {
++      read_to_end = true;
++      break;
++    }
++    result.append(buffer, static_cast<size_t>(count));
++  }
++  input.reset();
++
++  int exit_code = 0;
++  if (!base::Process(pid).WaitForExit(&exit_code) || exit_code != 0 ||
++      !read_to_end) {
++    return {};
++  }
++  return ParseSelection(result);
++}
++
++class SelectFileDialogQnx : public SelectFileDialog {
++ public:
++  SelectFileDialogQnx(Listener* listener, std::unique_ptr<SelectFilePolicy> policy)
++      : SelectFileDialog(listener, std::move(policy)) {}
++
++  bool IsRunning(gfx::NativeWindow owning_window) const override {
++    return running_ && owning_window_ == owning_window;
++  }
++
++  void ListenerDestroyed() override { listener_ = nullptr; }
++
++  void SetPickerOptions(const std::string& label,
++                        bool show_hidden,
++                        bool confirm_overwrite) override {
++    button_label_ = label;
++    show_hidden_ = show_hidden;
++    confirm_overwrite_ = confirm_overwrite;
++  }
++
++ private:
++  ~SelectFileDialogQnx() override = default;
++
++  bool HasMultipleFileTypeChoicesImpl() override {
++    return multiple_filters_;
++  }
++
++  void SelectFileImpl(Type type,
++                      const std::u16string& title,
++                      const base::FilePath& default_path,
++                      const FileTypeInfo* file_types,
++                      int file_type_index,
++                      const base::FilePath::StringType& default_extension,
++                      gfx::NativeWindow owning_window,
++                      void* params,
++                      const GURL* caller) override {
++    if (running_)
++      return;
++    const char* mode = "open";
++    int flags = show_hidden_ ? kShowHidden : 0;
++    switch (type) {
++      case SELECT_OPEN_MULTI_FILE:
++        mode = "open-many";
++        break;
++      case SELECT_FOLDER:
++        flags |= kAllowNewFolder;
++        [[fallthrough]];
++      case SELECT_EXISTING_FOLDER:
++      case SELECT_UPLOAD_FOLDER:
++        mode = "folder";
++        break;
++      case SELECT_SAVEAS_FILE:
++        mode = "save";
++        flags |= kAllowNewFolder;
++        if (!confirm_overwrite_)
++          flags |= kSkipOverwriteConfirmation;
++        break;
++      default:
++        break;
++    }
++
++    std::vector<std::string> arguments = {
++        mode, base::UTF16ToUTF8(title), default_path.value(), button_label_,
++        default_extension, base::NumberToString(file_type_index),
++        base::NumberToString(flags)};
++    const size_t base_argument_count = arguments.size();
++    if (file_types) {
++      for (size_t i = 0; i < file_types->extensions.size(); ++i) {
++        const auto& extensions = file_types->extensions[i];
++        if (extensions.empty())
++          continue;
++        std::string filter = i < file_types->extension_description_overrides.size()
++                                 ? base::UTF16ToUTF8(
++                                       file_types->extension_description_overrides[i])
++                                 : std::string();
++        filter += " (";
++        for (size_t j = 0; j < extensions.size(); ++j) {
++          if (j != 0)
++            filter += " ";
++          filter += extensions[j] == "*" ? "*" : "*." + extensions[j];
++        }
++        filter += ")";
++        arguments.push_back(std::move(filter));
++      }
++      if (file_types->include_all_files)
++        arguments.emplace_back("(*)");
++    }
++    multiple_filters_ = arguments.size() > base_argument_count + 1;
++    running_ = true;
++    owning_window_ = owning_window;
++    if (!base::ThreadPool::PostTaskAndReplyWithResult(
++            FROM_HERE, {base::MayBlock(), base::WithBaseSyncPrimitives()},
++            base::BindOnce(&RunFilePicker, std::move(arguments)),
++            base::BindOnce(&SelectFileDialogQnx::OnSelection,
++                           base::RetainedRef(this), params))) {
++      OnSelection(params, {});
++    }
++  }
++
++  void OnSelection(void* params, SelectionResult result) {
++    auto retain = base::WrapRefCounted(this);
++    running_ = false;
++    owning_window_ = nullptr;
++    if (!listener_)
++      return;
++    if (result.files.empty()) {
++      listener_->FileSelectionCanceled(params);
++    } else if (result.files.size() == 1) {
++      listener_->FileSelected(result.files.front(), result.filter, params);
++    } else {
++      listener_->MultiFilesSelected(result.files, params);
++    }
++  }
++
++  bool multiple_filters_ = false;
++  bool running_ = false;
++  bool confirm_overwrite_ = true;
++  bool show_hidden_ = false;
++  std::string button_label_;
++  gfx::NativeWindow owning_window_ = nullptr;
++};
++
++}  // namespace
++
++SelectFileDialog* CreateSelectFileDialog(
++    SelectFileDialog::Listener* listener,
++    std::unique_ptr<SelectFilePolicy> policy) {
++  return new SelectFileDialogQnx(listener, std::move(policy));
++}
++
++}  // namespace ui

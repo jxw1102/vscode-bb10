@@ -1,0 +1,170 @@
+diff --git a/src/vs/base/common/platform.ts b/src/vs/base/common/platform.ts
+index 2251c7d..02f6de9 100644
+--- a/src/vs/base/common/platform.ts
++++ b/src/vs/base/common/platform.ts
+@@ -9,6 +9,7 @@ export const LANGUAGE_DEFAULT = 'en';
+ let _isWindows = false;
+ let _isMacintosh = false;
+ let _isLinux = false;
++let _isQNX = false;
+ let _isLinuxSnap = false;
+ let _isNative = false;
+ let _isWeb = false;
+@@ -81,6 +82,7 @@ if (typeof nodeProcess === 'object') {
+ 	_isWindows = (nodeProcess.platform === 'win32');
+ 	_isMacintosh = (nodeProcess.platform === 'darwin');
+ 	_isLinux = (nodeProcess.platform === 'linux');
++	_isQNX = (nodeProcess.platform === 'qnx');
+ 	_isLinuxSnap = _isLinux && !!nodeProcess.env['SNAP'] && !!nodeProcess.env['SNAP_REVISION'];
+ 	_isElectron = isElectronProcess;
+ 	_isCI = !!nodeProcess.env['CI'] || !!nodeProcess.env['BUILD_ARTIFACTSTAGINGDIRECTORY'];
+@@ -134,9 +136,10 @@ export const enum Platform {
+ 	Web,
+ 	Mac,
+ 	Linux,
+-	Windows
++	Windows,
++	QNX
+ }
+-export type PlatformName = 'Web' | 'Windows' | 'Mac' | 'Linux';
++export type PlatformName = 'Web' | 'Windows' | 'Mac' | 'Linux' | 'QNX';
+ 
+ export function PlatformToString(platform: Platform): PlatformName {
+ 	switch (platform) {
+@@ -144,6 +147,7 @@ export function PlatformToString(platform: Platform): PlatformName {
+ 		case Platform.Mac: return 'Mac';
+ 		case Platform.Linux: return 'Linux';
+ 		case Platform.Windows: return 'Windows';
++		case Platform.QNX: return 'QNX';
+ 	}
+ }
+ 
+@@ -154,11 +158,14 @@ if (_isMacintosh) {
+ 	_platform = Platform.Windows;
+ } else if (_isLinux) {
+ 	_platform = Platform.Linux;
++} else if (_isQNX) {
++	_platform = Platform.QNX;
+ }
+ 
+ export const isWindows = _isWindows;
+ export const isMacintosh = _isMacintosh;
+ export const isLinux = _isLinux;
++export const isQNX = _isQNX;
+ export const isLinuxSnap = _isLinuxSnap;
+ export const isNative = _isNative;
+ export const isElectron = _isElectron;
+diff --git a/src/vs/base/parts/ipc/node/ipc.net.ts b/src/vs/base/parts/ipc/node/ipc.net.ts
+index 7d57ca6..c155468 100644
+--- a/src/vs/base/parts/ipc/node/ipc.net.ts
++++ b/src/vs/base/parts/ipc/node/ipc.net.ts
+@@ -762,7 +762,8 @@ export const XDG_RUNTIME_DIR = <string | undefined>process.env['XDG_RUNTIME_DIR'
+ 
+ const safeIpcPathLengths: { [platform: number]: number } = {
+ 	[Platform.Linux]: 107,
+-	[Platform.Mac]: 103
++	[Platform.Mac]: 103,
++	[Platform.QNX]: 103
+ };
+ 
+ export function createRandomIPCHandle(): string {
+diff --git a/src/vs/platform/environment/node/userDataPath.js b/src/vs/platform/environment/node/userDataPath.js
+index 9289852..407046d 100644
+--- a/src/vs/platform/environment/node/userDataPath.js
++++ b/src/vs/platform/environment/node/userDataPath.js
+@@ -92,6 +92,7 @@
+ 					appDataPath = path.join(os.homedir(), 'Library', 'Application Support');
+ 					break;
+ 				case 'linux':
++				case 'qnx':
+ 					appDataPath = process.env['XDG_CONFIG_HOME'] || path.join(os.homedir(), '.config');
+ 					break;
+ 				default:
+diff --git a/src/vs/platform/extensionManagement/common/extensionManagement.ts b/src/vs/platform/extensionManagement/common/extensionManagement.ts
+index 9dae82e..2821f4b 100644
+--- a/src/vs/platform/extensionManagement/common/extensionManagement.ts
++++ b/src/vs/platform/extensionManagement/common/extensionManagement.ts
+@@ -33,6 +33,7 @@ export function TargetPlatformToString(targetPlatform: TargetPlatform) {
+ 		case TargetPlatform.LINUX_X64: return 'Linux 64 bit';
+ 		case TargetPlatform.LINUX_ARM64: return 'Linux ARM 64';
+ 		case TargetPlatform.LINUX_ARMHF: return 'Linux ARM';
++		case TargetPlatform.QNX_ARM: return 'QNX ARM';
+ 
+ 		case TargetPlatform.ALPINE_X64: return 'Alpine Linux 64 bit';
+ 		case TargetPlatform.ALPINE_ARM64: return 'Alpine ARM 64';
+@@ -56,6 +57,7 @@ export function toTargetPlatform(targetPlatform: string): TargetPlatform {
+ 		case TargetPlatform.LINUX_X64: return TargetPlatform.LINUX_X64;
+ 		case TargetPlatform.LINUX_ARM64: return TargetPlatform.LINUX_ARM64;
+ 		case TargetPlatform.LINUX_ARMHF: return TargetPlatform.LINUX_ARMHF;
++		case TargetPlatform.QNX_ARM: return TargetPlatform.QNX_ARM;
+ 
+ 		case TargetPlatform.ALPINE_X64: return TargetPlatform.ALPINE_X64;
+ 		case TargetPlatform.ALPINE_ARM64: return TargetPlatform.ALPINE_ARM64;
+@@ -93,6 +95,9 @@ export function getTargetPlatform(platform: Platform | 'alpine', arch: string |
+ 			}
+ 			return TargetPlatform.UNKNOWN;
+ 
++		case Platform.QNX:
++			return arch === 'arm' ? TargetPlatform.QNX_ARM : TargetPlatform.UNKNOWN;
++
+ 		case 'alpine':
+ 			if (arch === 'x64') {
+ 				return TargetPlatform.ALPINE_X64;
+diff --git a/src/vs/platform/extensions/common/extensions.ts b/src/vs/platform/extensions/common/extensions.ts
+index 331aba1..64e4847 100644
+--- a/src/vs/platform/extensions/common/extensions.ts
++++ b/src/vs/platform/extensions/common/extensions.ts
+@@ -303,6 +303,7 @@ export const enum TargetPlatform {
+ 	LINUX_X64 = 'linux-x64',
+ 	LINUX_ARM64 = 'linux-arm64',
+ 	LINUX_ARMHF = 'linux-armhf',
++	QNX_ARM = 'qnx-arm',
+ 
+ 	ALPINE_X64 = 'alpine-x64',
+ 	ALPINE_ARM64 = 'alpine-arm64',
+diff --git a/src/vs/platform/terminal/node/terminalProfiles.ts b/src/vs/platform/terminal/node/terminalProfiles.ts
+index e289fbc..5272063 100644
+--- a/src/vs/platform/terminal/node/terminalProfiles.ts
++++ b/src/vs/platform/terminal/node/terminalProfiles.ts
+@@ -6,7 +6,7 @@
+ import * as cp from 'child_process';
+ import { Codicon } from 'vs/base/common/codicons';
+ import { basename, delimiter, normalize } from 'vs/base/common/path';
+-import { isLinux, isWindows } from 'vs/base/common/platform';
++import { isLinux, isQNX, isWindows } from 'vs/base/common/platform';
+ import { isString } from 'vs/base/common/types';
+ import { URI } from 'vs/base/common/uri';
+ import * as pfs from 'vs/base/node/pfs';
+@@ -57,8 +57,8 @@ export function detectAvailableProfiles(
+ 		fsProvider,
+ 		logService,
+ 		includeDetectedProfiles,
+-		profiles && typeof profiles === 'object' ? { ...profiles } : configurationService.getValue<{ [key: string]: IUnresolvedTerminalProfile }>(isLinux ? TerminalSettingId.ProfilesLinux : TerminalSettingId.ProfilesMacOs),
+-		typeof defaultProfile === 'string' ? defaultProfile : configurationService.getValue<string>(isLinux ? TerminalSettingId.DefaultProfileLinux : TerminalSettingId.DefaultProfileMacOs),
++		profiles && typeof profiles === 'object' ? { ...profiles } : configurationService.getValue<{ [key: string]: IUnresolvedTerminalProfile }>((isLinux || isQNX) ? TerminalSettingId.ProfilesLinux : TerminalSettingId.ProfilesMacOs),
++		typeof defaultProfile === 'string' ? defaultProfile : configurationService.getValue<string>((isLinux || isQNX) ? TerminalSettingId.DefaultProfileLinux : TerminalSettingId.DefaultProfileMacOs),
+ 		testPwshSourcePaths,
+ 		variableResolver,
+ 		shellEnv
+diff --git a/src/vs/platform/files/node/watcher/parcel/parcelWatcher.ts b/src/vs/platform/files/node/watcher/parcel/parcelWatcher.ts
+index 3ba2370..a519e75 100644
+--- a/src/vs/platform/files/node/watcher/parcel/parcelWatcher.ts
++++ b/src/vs/platform/files/node/watcher/parcel/parcelWatcher.ts
+@@ -17,7 +17,7 @@ import { BaseWatcher } from 'vs/platform/files/node/watcher/baseWatcher';
+ import { TernarySearchTree } from 'vs/base/common/ternarySearchTree';
+ import { normalizeNFC } from 'vs/base/common/normalization';
+ import { dirname, normalize } from 'vs/base/common/path';
+-import { isLinux, isMacintosh, isWindows } from 'vs/base/common/platform';
++import { isLinux, isMacintosh, isQNX, isWindows } from 'vs/base/common/platform';
+ import { realcaseSync, realpathSync } from 'vs/base/node/extpath';
+ import { NodeJSFileWatcherLibrary } from 'vs/platform/files/node/watcher/nodejs/nodejsWatcherLib';
+ import { FileChangeType, IFileChange } from 'vs/platform/files/common/files';
+@@ -68,7 +68,7 @@ export class ParcelWatcher extends BaseWatcher implements IRecursiveWatcher {
+ 		]
+ 	);
+ 
+-	private static readonly PARCEL_WATCHER_BACKEND = isWindows ? 'windows' : isLinux ? 'inotify' : 'fs-events';
++	private static readonly PARCEL_WATCHER_BACKEND = isWindows ? 'windows' : (isLinux || isQNX) ? 'inotify' : 'fs-events';
+ 
+ 	private readonly _onDidError = this._register(new Emitter<string>());
+ 	readonly onDidError = this._onDidError.event;

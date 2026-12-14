@@ -1,0 +1,165 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -539,6 +539,7 @@
+   if (is_qnx) {
+     libs += [ "bps" ]
+     sources += [
++      "shell/browser/ui/file_dialog_qnx.cc",
+       "shell/common/application_info_qnx.cc",
+       "shell/common/platform_util_qnx.cc",
+     ]
+diff --git a/shell/browser/ui/file_dialog_qnx.cc b/shell/browser/ui/file_dialog_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/ui/file_dialog_qnx.cc
+@@ -0,0 +1,149 @@
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/ui/file_dialog.h"
++
++#include <algorithm>
++#include <memory>
++
++#include "base/functional/bind.h"
++#include "base/run_loop.h"
++#include "base/strings/utf_string_conversions.h"
++#include "shell/browser/javascript_environment.h"
++#include "shell/browser/native_window.h"
++#include "shell/common/gin_converters/file_path_converter.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++
++namespace file_dialog {
++
++DialogSettings::DialogSettings() = default;
++DialogSettings::DialogSettings(const DialogSettings&) = default;
++DialogSettings::~DialogSettings() = default;
++
++namespace {
++
++using Paths = std::vector<base::FilePath>;
++using Completion = base::OnceCallback<void(Paths)>;
++using Dialog = ui::SelectFileDialog;
++
++class FileChooser : public Dialog::Listener {
++ public:
++  explicit FileChooser(Completion completion)
++      : dialog_(Dialog::Create(this, nullptr)),
++        completion_(std::move(completion)) {}
++
++  ~FileChooser() override { dialog_->ListenerDestroyed(); }
++
++  void Start(const DialogSettings& settings, bool save) {
++    Dialog::Type type = Dialog::SELECT_OPEN_FILE;
++    if (save)
++      type = Dialog::SELECT_SAVEAS_FILE;
++    else if (settings.properties & OPEN_DIALOG_OPEN_DIRECTORY)
++      type = Dialog::SELECT_FOLDER;
++    else if (settings.properties & OPEN_DIALOG_MULTI_SELECTIONS)
++      type = Dialog::SELECT_OPEN_MULTI_FILE;
++
++    Dialog::FileTypeInfo filters;
++    for (const auto& [description, extensions] : settings.filters) {
++      if (std::find(extensions.begin(), extensions.end(), "*") !=
++          extensions.end()) {
++        filters.include_all_files = true;
++      } else if (!extensions.empty()) {
++        filters.extensions.push_back(extensions);
++        filters.extension_description_overrides.push_back(
++            base::UTF8ToUTF16(description));
++      }
++    }
++
++    const bool show_hidden =
++        save ? settings.properties & SAVE_DIALOG_SHOW_HIDDEN_FILES
++             : settings.properties & OPEN_DIALOG_SHOW_HIDDEN_FILES;
++    dialog_->SetPickerOptions(
++        settings.button_label, show_hidden,
++        save && (settings.properties & SAVE_DIALOG_SHOW_OVERWRITE_CONFIRMATION));
++    auto* parent = settings.force_detached ? nullptr : settings.parent_window;
++    dialog_->SelectFile(type, base::UTF8ToUTF16(settings.title),
++                        settings.default_path, &filters, 0,
++                        base::FilePath::StringType(),
++                        parent ? parent->GetNativeWindow() : nullptr, nullptr);
++  }
++
++  void FileSelected(const base::FilePath& path, int, void*) override {
++    Finish({path});
++  }
++
++  void MultiFilesSelected(const Paths& paths, void*) override { Finish(paths); }
++
++  void FileSelectionCanceled(void*) override { Finish({}); }
++
++ private:
++  void Finish(Paths paths) {
++    std::unique_ptr<FileChooser> keep_alive(this);
++    std::move(completion_).Run(std::move(paths));
++  }
++
++  scoped_refptr<Dialog> dialog_;
++  Completion completion_;
++};
++
++Paths RunSync(const DialogSettings& settings, bool save) {
++  Paths paths;
++  base::RunLoop loop(base::RunLoop::Type::kNestableTasksAllowed);
++  auto* chooser = new FileChooser(base::BindOnce(
++      [](Paths* destination, base::RepeatingClosure quit, Paths selection) {
++        *destination = std::move(selection);
++        quit.Run();
++      },
++      &paths, loop.QuitClosure()));
++  chooser->Start(settings, save);
++  loop.Run();
++  return paths;
++}
++
++void RunAsync(const DialogSettings& settings,
++              bool save,
++              gin_helper::Promise<gin_helper::Dictionary> promise) {
++  auto* chooser = new FileChooser(base::BindOnce(
++      [](bool save, gin_helper::Promise<gin_helper::Dictionary> promise,
++         Paths paths) {
++        v8::Isolate* isolate = electron::JavascriptEnvironment::GetIsolate();
++        v8::HandleScope scope(isolate);
++        auto result = gin_helper::Dictionary::CreateEmpty(isolate);
++        result.Set("canceled", paths.empty());
++        if (save)
++          result.Set("filePath", paths.empty() ? base::FilePath() : paths.front());
++        else
++          result.Set("filePaths", paths);
++        promise.Resolve(result);
++      },
++      save, std::move(promise)));
++  chooser->Start(settings, save);
++}
++
++}  // namespace
++
++bool ShowOpenDialogSync(const DialogSettings& settings, Paths* paths) {
++  *paths = RunSync(settings, false);
++  return !paths->empty();
++}
++
++void ShowOpenDialog(const DialogSettings& settings,
++                    gin_helper::Promise<gin_helper::Dictionary> promise) {
++  RunAsync(settings, false, std::move(promise));
++}
++
++bool ShowSaveDialogSync(const DialogSettings& settings, base::FilePath* path) {
++  Paths paths = RunSync(settings, true);
++  if (paths.empty())
++    return false;
++  *path = std::move(paths.front());
++  return true;
++}
++
++void ShowSaveDialog(const DialogSettings& settings,
++                    gin_helper::Promise<gin_helper::Dictionary> promise) {
++  RunAsync(settings, true, std::move(promise));
++}
++
++}  // namespace file_dialog

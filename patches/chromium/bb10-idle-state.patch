@@ -1,0 +1,72 @@
+diff --git a/ui/base/idle/BUILD.gn b/ui/base/idle/BUILD.gn
+--- a/ui/base/idle/BUILD.gn
++++ b/ui/base/idle/BUILD.gn
+@@ -68,6 +68,14 @@
+     sources += [ "idle_fuchsia.cc" ]
+   }
+ 
++  if (is_qnx) {
++    sources += [ "idle_qnx.cc" ]
++    libs = [
++      "bps",
++      "screen",
++    ]
++  }
++
+   if (is_linux) {
+     sources += [ "idle_linux.cc" ]
+     deps += [ "//ui/display" ]
+diff --git a/ui/base/idle/idle_qnx.cc b/ui/base/idle/idle_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/ui/base/idle/idle_qnx.cc
+@@ -0,0 +1,49 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/base/idle/idle.h"
++
++#include <bps/bps.h>
++#include <bps/navigator.h>
++#include <screen/screen.h>
++
++#include "base/numerics/safe_conversions.h"
++#include "base/time/time.h"
++
++namespace ui {
++
++int CalculateIdleTime() {
++  screen_context_t context;
++  if (screen_create_context(&context, SCREEN_APPLICATION_CONTEXT) != 0)
++    return 0;
++
++  int idle = 0;
++  long long timeout_ns = 0;
++  const bool timed_out =
++      screen_get_context_property_iv(context, SCREEN_PROPERTY_IDLE_STATE,
++                                     &idle) == 0 &&
++      idle == 1 &&
++      screen_get_context_property_llv(context, SCREEN_PROPERTY_IDLE_TIMEOUT,
++                                      &timeout_ns) == 0;
++  screen_destroy_context(context);
++
++  // Screen exposes the timeout and whether it elapsed, so this is a lower
++  // bound. It does not expose a timestamp for the last system input.
++  if (!timed_out || timeout_ns <= 0)
++    return 0;
++
++  return base::saturated_cast<int>(base::Nanoseconds(timeout_ns).InSeconds());
++}
++
++bool CheckIdleStateIsLocked() {
++  if (bps_initialize() != BPS_SUCCESS)
++    return false;
++
++  const int state = navigator_get_device_lock_state();
++  bps_shutdown();
++  return state == NAVIGATOR_DEVICE_LOCK_STATE_SCREEN_LOCKED ||
++         state == NAVIGATOR_DEVICE_LOCK_STATE_PASSWORD_LOCKED;
++}
++
++}  // namespace ui

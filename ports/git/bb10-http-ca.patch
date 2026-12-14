@@ -1,0 +1,29 @@
+diff --git a/http.c b/http.c
+index 4af3c29..9fd070f 100644
+--- a/http.c
++++ b/http.c
+@@ -4,6 +4,7 @@
+ #include "git-compat-util.h"
+ #include "git-curl-compat.h"
+ #include "environment.h"
++#include "exec-cmd.h"
+ #include "hex.h"
+ #include "http.h"
+ #include "config.h"
+@@ -1472,6 +1473,16 @@ void http_init(struct remote *remote, const char *url, int proactive_auth)
+ 	set_from_env(&ssl_capath, "GIT_SSL_CAPATH");
+ 	set_from_env(&ssl_cainfo, "GIT_SSL_CAINFO");
+ 
++#ifdef __QNXNTO__
++	if (!ssl_cainfo && !ssl_capath) {
++		char *bundle = system_path("share/git-core/cacert.pem");
++		if (!access(bundle, R_OK))
++			ssl_cainfo = bundle;
++		else
++			free(bundle);
++	}
++#endif
++
+ 	set_from_env(&user_agent, "GIT_HTTP_USER_AGENT");
+ 
+ 	set_long_from_env(&curl_low_speed_limit, "GIT_HTTP_LOW_SPEED_LIMIT");

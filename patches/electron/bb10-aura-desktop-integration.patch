@@ -1,0 +1,26 @@
+diff --git a/chromium_src/BUILD.gn b/chromium_src/BUILD.gn
+--- a/chromium_src/BUILD.gn
++++ b/chromium_src/BUILD.gn
+@@ -161,6 +161,8 @@
+ 
+   if (is_linux) {
+     sources += [ "//chrome/browser/media/webrtc/window_icon_util_ozone.cc" ]
++  } else if (is_qnx) {
++    sources += [ "//chrome/browser/media/webrtc/window_icon_util_chromeos.cc" ]
+   }
+ 
+   public_deps = [
+@@ -199,6 +201,13 @@
+ 
+   if (is_qnx) {
+     sources += [ "//chrome/browser/icon_loader_qnx.cc" ]
++    if (use_ozone) {
++      deps += [ "//ui/ozone" ]
++      sources += [
++        "//chrome/browser/extensions/global_shortcut_listener_ozone.cc",
++        "//chrome/browser/extensions/global_shortcut_listener_ozone.h",
++      ]
++    }
+   }
+ 
+   if (is_linux) {

@@ -1,0 +1,12 @@
+diff --git a/third_party/zlib/cpu_features.c b/third_party/zlib/cpu_features.c
+--- a/third_party/zlib/cpu_features.c
++++ b/third_party/zlib/cpu_features.c
+@@ -41,7 +41,7 @@
+ 
+ #if defined(ARMV8_OS_ANDROID)
+ #include <cpu-features.h>
+-#elif defined(ARMV8_OS_LINUX)
++#elif defined(ARMV8_OS_LINUX) && !defined(__QNXNTO__)
+ #include <asm/hwcap.h>
+ #include <sys/auxv.h>
+ #elif defined(ARMV8_OS_FUCHSIA)

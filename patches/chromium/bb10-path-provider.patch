@@ -1,0 +1,55 @@
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index 57b302ff31..299ef314b1 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1669,6 +1670,11 @@ component("base") {
+ 
+     if (is_qnx) {
+       sources += [
++        "base_paths_posix.cc",
++        "debug/elf_reader.cc",
++        "debug/elf_reader.h",
++        "nix/xdg_util.cc",
++        "nix/xdg_util.h",
+         "qnx_abort_override.cc",
+         "qnx_berry_daemon.cc",
+         "qnx_berry_daemon.h",
+@@ -1679,6 +1685,7 @@ component("base") {
+         "qnx_trace.h",
+         "qnx_pump_activity.h",
+       ]
++      deps += [ "//base/third_party/xdg_user_dirs" ]
+     }
+ 
+     if (is_posix && !is_ios) {
+diff --git a/base/base_paths_posix.cc b/base/base_paths_posix.cc
+index 96b2483034..a92496549d 100644
+--- a/base/base_paths_posix.cc
++++ b/base/base_paths_posix.cc
+@@ -24,6 +24,7 @@
+ #include "base/path_service.h"
+ #include "base/posix/sysctl.h"
+ #include "base/process/process_metrics.h"
++#include "base/strings/string_util.h"
+ #include "build/build_config.h"
+ 
+ #if BUILDFLAG(IS_FREEBSD)
+@@ -47,6 +48,18 @@ bool PathProviderPosix(int key, FilePath* result) {
+       }
+       *result = bin_dir;
+       return true;
++#elif BUILDFLAG(IS_QNX)
++      std::string path;
++      if (!ReadFileToStringWithMaxSize(FilePath("/proc/self/exefile"), &path,
++                                       PATH_MAX)) {
++        return false;
++      }
++      TrimString(path, std::string_view("\r\n\0", 3), &path);
++      FilePath executable(path);
++      if (!executable.IsAbsolute())
++        return false;
++      *result = std::move(executable);
++      return true;
+ #elif BUILDFLAG(IS_FREEBSD)
+       int name[] = { CTL_KERN, KERN_PROC, KERN_PROC_PATHNAME, -1 };
+       absl::optional<std::string> bin_dir = StringSysctl(name, std::size(name));

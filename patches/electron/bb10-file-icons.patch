@@ -1,0 +1,14 @@
+diff --git a/chromium_src/BUILD.gn b/chromium_src/BUILD.gn
+--- a/chromium_src/BUILD.gn
++++ b/chromium_src/BUILD.gn
+@@ -197,6 +197,10 @@
+     deps += [ "//components/eye_dropper" ]
+   }
+ 
++  if (is_qnx) {
++    sources += [ "//chrome/browser/icon_loader_qnx.cc" ]
++  }
++
+   if (is_linux) {
+     sources += [ "//chrome/browser/icon_loader_auralinux.cc" ]
+     if (use_ozone) {

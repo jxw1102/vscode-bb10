@@ -1,0 +1,98 @@
+diff --git a/include/perfetto/base/build_config.h b/include/perfetto/base/build_config.h
+index 5002529..0b2f2d8 100644
+--- a/include/perfetto/base/build_config.h
++++ b/include/perfetto/base/build_config.h
+@@ -101,10 +101,26 @@
+ #define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_WASM() 0
+ #define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_FUCHSIA() 0
+ #define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_NACL() 1
++#elif defined(__QNXNTO__)
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_ANDROID() 0
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_LINUX() 0
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_WIN() 0
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_APPLE() 0
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_MAC() 0
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_IOS() 0
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_WASM() 0
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_FUCHSIA() 0
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_NACL() 0
+ #else
+ #error OS not supported (see build_config.h)
+ #endif
+ 
++#if defined(__QNXNTO__)
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_QNX() 1
++#else
++#define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_OS_QNX() 0
++#endif
++
+ #if defined(__clang__)
+ #define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_COMPILER_CLANG() 1
+ #define PERFETTO_BUILDFLAG_DEFINE_PERFETTO_COMPILER_GCC() 0
+diff --git a/src/base/file_utils.cc b/src/base/file_utils.cc
+index 0969515..50e5616 100644
+--- a/src/base/file_utils.cc
++++ b/src/base/file_utils.cc
+@@ -339,10 +339,20 @@ base::Status ListFilesRecursive(const std::string& dir_path,
+           strcmp(dirent->d_name, "..") == 0) {
+         continue;
+       }
+-      if (dirent->d_type == DT_DIR) {
+-        dir_queue.push_back(cur_dir + dirent->d_name + '/');
+-      } else if (dirent->d_type == DT_REG) {
+-        const std::string full_path = cur_dir + dirent->d_name;
++      const std::string full_path = cur_dir + dirent->d_name;
++#if PERFETTO_BUILDFLAG(PERFETTO_OS_QNX)
++      struct stat entry;
++      if (lstat(full_path.c_str(), &entry) != 0)
++        continue;
++      const bool is_directory = S_ISDIR(entry.st_mode);
++      const bool is_regular_file = S_ISREG(entry.st_mode);
++#else
++      const bool is_directory = dirent->d_type == DT_DIR;
++      const bool is_regular_file = dirent->d_type == DT_REG;
++#endif
++      if (is_directory) {
++        dir_queue.push_back(full_path + '/');
++      } else if (is_regular_file) {
+         PERFETTO_CHECK(full_path.length() > root_dir_path.length());
+         output.push_back(full_path.substr(root_dir_path.length()));
+       }
+diff --git a/src/base/paged_memory.cc b/src/base/paged_memory.cc
+index c009672..fbe16c6 100644
+--- a/src/base/paged_memory.cc
++++ b/src/base/paged_memory.cc
+@@ -126,6 +126,8 @@ bool PagedMemory::AdviseDontNeed(void* p, size_t size) {
+   // Discarding pages on Windows has more CPU cost than is justified for the
+   // possible memory savings.
+   return false;
++#elif PERFETTO_BUILDFLAG(PERFETTO_OS_QNX)
++  return posix_madvise(p, size, POSIX_MADV_DISCARD_NP) == 0;
+ #else   // PERFETTO_BUILDFLAG(PERFETTO_OS_WIN) ||
+         // PERFETTO_BUILDFLAG(PERFETTO_OS_NACL)
+   // http://man7.org/linux/man-pages/man2/madvise.2.html
+diff --git a/src/base/unix_socket.cc b/src/base/unix_socket.cc
+index fea57c5..15b6cfb 100644
+--- a/src/base/unix_socket.cc
++++ b/src/base/unix_socket.cc
+@@ -40,6 +40,7 @@
+ #include <netinet/tcp.h>
+ #include <poll.h>
+ #include <sys/socket.h>
++#include <sys/time.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+ #endif
+@@ -933,6 +934,12 @@ void UnixSocket::ReadPeerCredentialsPosix() {
+   PERFETTO_CHECK(res == 0 && user_cred.cr_version == XUCRED_VERSION);
+   peer_uid_ = static_cast<uid_t>(user_cred.cr_uid);
+   // There is no pid in the LOCAL_PEERCREDS for MacOS / FreeBSD.
++#elif PERFETTO_BUILDFLAG(PERFETTO_OS_QNX)
++  uid_t uid;
++  gid_t gid;
++  int res = getpeereid(sock_raw_.fd(), &uid, &gid);
++  PERFETTO_CHECK(res == 0);
++  peer_uid_ = uid;
+ #endif
+ }
+ #endif  // !OS_WIN

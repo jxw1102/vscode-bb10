@@ -1,0 +1,57 @@
+diff --git a/src/vs/base/node/ps.ts b/src/vs/base/node/ps.ts
+--- a/src/vs/base/node/ps.ts
++++ b/src/vs/base/node/ps.ts
+@@ -3,9 +3,12 @@
+  *  Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
+-import { exec } from 'child_process';
++import { exec, execFile } from 'child_process';
++import { totalmem } from 'os';
++import { dirname, join } from 'path';
+ import { FileAccess } from 'vs/base/common/network';
+ import { ProcessItem } from 'vs/base/common/processes';
++import { isQNX } from 'vs/base/common/platform';
+ 
+ export function listProcesses(rootPid: number): Promise<ProcessItem> {
+ 
+@@ -105,7 +108,38 @@ export function listProcesses(rootPid: number): Promise<ProcessItem> {
+ 			return cmd;
+ 		}
+ 
+-		if (process.platform === 'win32') {
++		if (isQNX) {
++			const helper = join(dirname(process.execPath), 'bin', 'bb10-process-list');
++			execFile(helper, [String(rootPid)], { maxBuffer: 1024 * 1024, timeout: 10000 }, (error, stdout) => {
++				if (error) {
++					reject(error);
++					return;
++				}
++				try {
++					const rows: Omit<ProcessItem, 'name' | 'children'>[] = JSON.parse(stdout);
++					rows.sort((a, b) => a.pid - b.pid);
++					const systemMemory = totalmem();
++					for (const row of rows) {
++						// This workbench represents Unix process memory as a percentage.
++						const mem = systemMemory > 0 ? row.mem * 100 / systemMemory : 0;
++						map.set(row.pid, { ...row, mem, name: findName(row.cmd) });
++					}
++					const root = map.get(rootPid);
++					if (!root) {
++						throw new Error(`Root process ${rootPid} not found`);
++					}
++					for (const item of map.values()) {
++						const parent = map.get(item.ppid);
++						if (item !== root && parent && parent !== item) {
++							(parent.children ??= []).push(item);
++						}
++					}
++					resolve(root);
++				} catch (error) {
++					reject(error);
++				}
++			});
++		} else if (process.platform === 'win32') {
+ 
+ 			const cleanUNCPrefix = (value: string): string => {
+ 				if (value.indexOf('\\\\?\\') === 0) {

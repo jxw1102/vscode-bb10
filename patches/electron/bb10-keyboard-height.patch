@@ -1,0 +1,37 @@
+--- a/shell/browser/electron_browser_main_parts.cc
++++ b/shell/browser/electron_browser_main_parts.cc
+@@ -167,6 +167,18 @@
+   return *scheme;
+ }
+ 
++void OnQnxKeyboardHeight(int height) {
++  static int last_height = -1;
++  if (height == last_height)
++    return;
++  last_height = height;
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE, base::BindOnce([](int value) {
++        if (auto* app = api::App::Get())
++          app->EmitWithoutEvent("bb10-keyboard-height", value);
++      }, height));
++}
++
+ void OnQnxApplicationExit() {
+   content::GetUIThreadTaskRunner({})->PostTask(
+       FROM_HERE, base::BindOnce([] { Browser::Get()->Quit(); }));
+@@ -545,6 +557,7 @@
+   Browser::Get()->WillFinishLaunching();
+ #if BUILDFLAG(IS_QNX)
+   ui::SetQnxScreenExitCallback(&OnQnxApplicationExit);
++  ui::SetQnxKeyboardHeightCallback(&OnQnxKeyboardHeight);
+   if (!QnxApplicationProtocol().empty()) {
+     std::string target = ReadQnxProtocolAsset("protocol-target", 127);
+     if (!base::ContainsOnlyChars(
+@@ -627,6 +640,7 @@
+ 
+ void ElectronBrowserMainParts::PostMainMessageLoopRun() {
+ #if BUILDFLAG(IS_QNX)
++  ui::SetQnxKeyboardHeightCallback(nullptr);
+   ui::SetQnxScreenExitCallback(nullptr);
+   ui::SetQnxScreenInvokeUriCallback(nullptr);
+ #endif

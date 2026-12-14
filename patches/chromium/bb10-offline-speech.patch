@@ -1,0 +1,209 @@
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2498,6 +2498,10 @@
+     ]
+   }
+ 
++  if (is_qnx) {
++    sources += [ "speech/tts_qnx.cc" ]
++  }
++
+   if (is_linux) {
+     sources += [ "speech/tts_linux.cc" ]
+     deps += [
+diff --git a/content/browser/speech/tts_qnx.cc b/content/browser/speech/tts_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/content/browser/speech/tts_qnx.cc
+@@ -0,0 +1,190 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/browser/speech/tts_platform_impl.h"
++
++#include <fcntl.h>
++#include <signal.h>
++#include <spawn.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <cmath>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/base_paths.h"
++#include "base/files/scoped_file.h"
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/path_service.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/process/kill.h"
++#include "base/process/process.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++
++namespace content {
++
++namespace {
++
++constexpr char kFliteVoice[] = "Flite US English";
++constexpr int kNoUtterance = -1;
++
++base::FilePath GetFliteHelper() {
++  base::FilePath exe_dir;
++  if (!base::PathService::Get(base::DIR_EXE, &exe_dir))
++    return {};
++  return exe_dir.Append("bin/bb10-flite");
++}
++
++double SpeechParameter(double value, double minimum, double maximum) {
++  return !std::isfinite(value) || value < 0
++             ? 1.0
++             : std::clamp(value, minimum, maximum);
++}
++
++class TtsPlatformImplQnx final : public TtsPlatformImpl {
++ public:
++  bool PlatformImplSupported() override {
++    auto helper = GetFliteHelper();
++    return !helper.empty() && access(helper.value().c_str(), X_OK) == 0;
++  }
++
++  bool PlatformImplInitialized() override { return PlatformImplSupported(); }
++
++  void GetVoices(std::vector<VoiceData>* voices) override {
++    if (!PlatformImplSupported())
++      return;
++
++    VoiceData voice;
++    voice.name = kFliteVoice;
++    voice.lang = "en-US";
++    voice.native = true;
++    voice.remote = false;
++    voice.native_voice_identifier = kFliteVoice;
++    voice.events = {TTS_EVENT_START, TTS_EVENT_END, TTS_EVENT_ERROR,
++                    TTS_EVENT_PAUSE, TTS_EVENT_RESUME};
++    voices->push_back(std::move(voice));
++  }
++
++  void Speak(int utterance_id,
++             const std::string& utterance,
++             const std::string& lang,
++             const VoiceData& voice,
++             const UtteranceContinuousParameters& params,
++             base::OnceCallback<void(bool)> done) override {
++    if (IsSpeaking()) {
++      std::move(done).Run(false);
++      return;
++    }
++    utterance_id_ = utterance_id;
++    TtsController::GetInstance()->StripSSML(
++        utterance, base::BindOnce(&TtsPlatformImplQnx::Start,
++                                  base::Unretained(this), utterance_id, params,
++                                  std::move(done)));
++  }
++
++  bool StopSpeaking() override {
++    utterance_id_ = kNoUtterance;
++    monitor_.Stop();
++    if (pid_ <= 0)
++      return true;
++
++    const pid_t pid = std::exchange(pid_, -1);
++    kill(pid, SIGKILL);
++    base::EnsureProcessTerminated(base::Process(pid));
++    return true;
++  }
++
++  bool IsSpeaking() override { return utterance_id_ != kNoUtterance; }
++
++  void Pause() override {
++    if (pid_ > 0 && kill(pid_, SIGSTOP) == 0)
++      Notify(utterance_id_, TTS_EVENT_PAUSE);
++  }
++
++  void Resume() override {
++    if (pid_ > 0 && kill(pid_, SIGCONT) == 0)
++      Notify(utterance_id_, TTS_EVENT_RESUME);
++  }
++
++  void Shutdown() override {
++    StopSpeaking();
++    TtsPlatformImpl::Shutdown();
++  }
++
++ private:
++  void Start(int utterance_id,
++             UtteranceContinuousParameters params,
++             base::OnceCallback<void(bool)> done,
++             const std::string& text) {
++    if (utterance_id_ != utterance_id) {
++      std::move(done).Run(false);
++      return;
++    }
++    const base::FilePath helper = GetFliteHelper();
++    std::string executable = helper.value();
++    std::string rate = base::NumberToString(SpeechParameter(params.rate, 0.1, 10.0));
++    std::string pitch = base::NumberToString(SpeechParameter(params.pitch, 0.0, 2.0));
++    std::string volume = base::NumberToString(SpeechParameter(params.volume, 0.0, 1.0));
++    std::string utterance = text;
++    char* argv[] = {executable.data(), rate.data(), pitch.data(), volume.data(),
++                    utterance.data(), nullptr};
++    const base::ScopedFD null_fd(HANDLE_EINTR(open("/dev/null", O_RDWR | O_CLOEXEC)));
++    if (!executable.empty() && null_fd.is_valid() &&
++        text.find('\0') == std::string::npos) {
++      const int descriptors[] = {null_fd.get(), null_fd.get(), null_fd.get()};
++      pid_ = spawn(executable.c_str(), 3, descriptors, nullptr, argv, nullptr);
++    }
++    if (pid_ <= 0) {
++      utterance_id_ = kNoUtterance;
++      SetError("Could not start the BlackBerry speech engine");
++      std::move(done).Run(false);
++      return;
++    }
++    monitor_.Start(FROM_HERE, base::Milliseconds(50), this,
++                   &TtsPlatformImplQnx::CheckChild);
++    std::move(done).Run(true);
++    if (utterance_id_ == utterance_id)
++      Notify(utterance_id, TTS_EVENT_START);
++  }
++
++  void CheckChild() {
++    int status = 0;
++    const pid_t result = HANDLE_EINTR(waitpid(pid_, &status, WNOHANG));
++    if (result == 0)
++      return;
++    pid_ = -1;
++    monitor_.Stop();
++    const int utterance_id = std::exchange(utterance_id_, kNoUtterance);
++    if (result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
++      Notify(utterance_id, TTS_EVENT_END);
++    } else {
++      Notify(utterance_id, TTS_EVENT_ERROR, "BlackBerry speech playback failed");
++    }
++  }
++
++  static void Notify(int utterance_id,
++                     TtsEventType event,
++                     const std::string& error = {}) {
++    TtsController::GetInstance()->OnTtsEvent(utterance_id, event, -1, -1, error);
++  }
++
++  int utterance_id_ = kNoUtterance;
++  pid_t pid_ = -1;
++  base::RepeatingTimer monitor_;
++};
++
++}  // namespace
++
++TtsPlatformImpl* TtsPlatformImpl::GetInstance() {
++  static base::NoDestructor<TtsPlatformImplQnx> instance;
++  return instance.get();
++}
++
++}  // namespace content

@@ -1,0 +1,67 @@
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h b/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h
+@@ -39,6 +39,12 @@
+ void SetQnxScreenInvokeUriCallback(QnxScreenInvokeUriCallback cb);
+ QnxScreenInvokeUriCallback GetQnxScreenInvokeUriCallback();
+ 
++using QnxScreenNotificationResponseCallback = void (*)(const char* request_id,
++                                                       int response);
++void SetQnxScreenNotificationResponseCallback(
++    QnxScreenNotificationResponseCallback callback);
++QnxScreenNotificationResponseCallback GetQnxScreenNotificationResponseCallback();
++
+ // Fired when Navigator reports WINDOW_ACTIVE / WINDOW_STATE for a group.
+ // |group| may be null for the main card. |visible| is true when that card
+ // is fullscreen.
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.cc b/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.cc
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.cc
+@@ -10,6 +10,7 @@
+ QnxScreenExitCallback g_exit_callback = nullptr;
+ QnxScreenVisibilityCallback g_visibility_callback = nullptr;
+ QnxScreenInvokeUriCallback g_invoke_uri_callback = nullptr;
++QnxScreenNotificationResponseCallback g_notification_response_callback = nullptr;
+ QnxScreenActiveGroupCallback g_active_group_callback = nullptr;
+ }
+ 
+@@ -53,6 +54,15 @@
+   return g_invoke_uri_callback;
+ }
+ 
++void SetQnxScreenNotificationResponseCallback(
++    QnxScreenNotificationResponseCallback callback) {
++  g_notification_response_callback = callback;
++}
++
++QnxScreenNotificationResponseCallback GetQnxScreenNotificationResponseCallback() {
++  return g_notification_response_callback;
++}
++
+ void SetQnxScreenActiveGroupCallback(QnxScreenActiveGroupCallback cb) {
+   g_active_group_callback = cb;
+ }
+diff --git a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -2,6 +2,7 @@
+ #include <bps/bps.h>
+ #include <bps/event.h>
+ #include <bps/navigator.h>
++#include <bps/notification.h>
+ #include <bps/navigator_invoke.h>
+ #include <bps/screen.h>
+ #include <bps/virtualkeyboard.h>
+@@ -172,6 +173,12 @@
+       QNX_TRACE_FMT("QNX:Evt: got screen event type=%d\n", type);
+       QnxKbdLogf("KBD:evt type=%d\n", type);
+       ProcessEvent(se);
++    } else if (domain == notification_get_domain()) {
++      if (auto callback = GetQnxScreenNotificationResponseCallback()) {
++        const char* request = notification_event_get_request_id(event);
++        if (request)
++          callback(request, notification_event_get_response(event));
++      }
+     } else if (domain == virtualkeyboard_get_domain()) {
+       if (bps_event_get_code(event) == VIRTUALKEYBOARD_EVENT_HIDDEN) {
+         QnxKeyTracef("KBD:vkb hidden\n");

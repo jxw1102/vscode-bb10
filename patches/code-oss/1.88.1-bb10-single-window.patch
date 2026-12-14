@@ -1,0 +1,24 @@
+diff --git a/src/vs/workbench/browser/actions/windowActions.ts b/src/vs/workbench/browser/actions/windowActions.ts
+index 4020ac2..a4af994 100644
+--- a/src/vs/workbench/browser/actions/windowActions.ts
++++ b/src/vs/workbench/browser/actions/windowActions.ts
+@@ -23,7 +23,7 @@ import { URI } from 'vs/base/common/uri';
+ import { getIconClasses } from 'vs/editor/common/services/getIconClasses';
+ import { FileKind } from 'vs/platform/files/common/files';
+ import { splitRecentLabel } from 'vs/base/common/labels';
+-import { isMacintosh, isWeb, isWindows } from 'vs/base/common/platform';
++import { isMacintosh, isWeb, isWindows, isQNX } from 'vs/base/common/platform';
+ import { ContextKeyExpr } from 'vs/platform/contextkey/common/contextkey';
+ import { inQuickPickContext, getQuickNavigateHandler } from 'vs/workbench/browser/quickaccess';
+ import { IHostService } from 'vs/workbench/services/host/browser/host';
+@@ -412,7 +412,9 @@ class BlurAction extends Action2 {
+ 
+ // --- Actions Registration
+ 
+-registerAction2(NewWindowAction);
++if (!isQNX) {
++	registerAction2(NewWindowAction);
++}
+ registerAction2(ToggleFullScreenAction);
+ registerAction2(QuickPickRecentAction);
+ registerAction2(OpenRecentAction);

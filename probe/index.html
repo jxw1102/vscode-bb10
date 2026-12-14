@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'">
+  <title>Electron BB10 probe</title>
+</head>
+<body>
+  <main>
+    <h1>Electron BB10 probe</h1>
+    <label>Keyboard input <textarea id="input" rows="3"></textarea></label>
+    <p>Last key event <output id="key-event" for="input"></output></p>
+    <pre id="result">Waiting for the main process…</pre>
+  </main>
+  <script src="renderer.js"></script>
+</body>
+</html>

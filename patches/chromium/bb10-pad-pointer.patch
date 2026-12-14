@@ -1,0 +1,563 @@
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -15,6 +15,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ #include <string>
++#include <vector>
+ #include "base/qnx_trace.h"
+ #include "base/qnx_pump_activity.h"
+ #include "base/time/time.h"
+@@ -109,6 +110,32 @@
+ QnxScreenEventSource::QnxScreenEventSource(screen_context_t ctx,
+                                            QnxScreenWindowManager* wm)
+     : ctx_(ctx), window_manager_(wm) {
++  int width, height;
++  QnxScreenGetRenderSize(&width, &height);
++  pad_.Configure(width, height);
++  int count = 0;
++  if (!screen_get_context_property_iv(ctx_, SCREEN_PROPERTY_DISPLAY_COUNT, &count) &&
++      count > 0 && count <= 16) {
++    std::vector<screen_display_t> displays(count);
++    int size[2] = {};
++    if (!screen_get_context_property_pv(ctx_, SCREEN_PROPERTY_DISPLAYS,
++                                        reinterpret_cast<void**>(displays.data())) &&
++        !screen_get_display_property_iv(displays.front(), SCREEN_PROPERTY_SIZE, size) &&
++        size[0] == 1440 && size[1] == 1440) {
++      // As in the BB10 framebuffer backend, leave this session unbound,
++      // below normal app input. Keypad contacts can arrive without a device.
++      int order = -1;
++      if (!screen_create_session_type(&keypad_session_, ctx_, SCREEN_EVENT_MTOUCH_TOUCH) &&
++          screen_set_session_property_iv(keypad_session_, SCREEN_PROPERTY_ZORDER, &order)) {
++        screen_destroy_session(keypad_session_);
++        keypad_session_ = nullptr;
++      }
++    } else if (size[0] == 720 && size[1] == 720) {
++      classic_ = true;
++      setenv("QNX_SCREEN_OUTPUT_WIDTH", "720", 0);
++      setenv("QNX_SCREEN_OUTPUT_HEIGHT", "720", 0);
++    }
++  }
+   // On BB10 the hardware keyboard is delivered only through BPS/Navigator, not
+   // via raw screen_get_event(). Register a BPS channel on this (UI) thread and
+   // route both libscreen and navigator events through it. The header explicitly
+@@ -143,6 +170,10 @@
+ 
+ QnxScreenEventSource::~QnxScreenEventSource() {
+   poll_timer_.Stop();
++  if (keypad_session_)
++    screen_destroy_session(keypad_session_);
++  if (joystick_session_)
++    screen_destroy_session(joystick_session_);
+   if (bps_initialized_) {
+     screen_stop_events(ctx_);
+     bps_shutdown();
+@@ -151,6 +182,21 @@
+ }
+ 
+ void QnxScreenEventSource::PollEvents() {
++  if (classic_ && foreground_ && !joystick_session_) {
++    auto* active = window_manager_->GetFirstWindow();
++    if (active && active->screen_window()) {
++      screen_window_t window = active->screen_window();
++      if (screen_create_session_type(&joystick_session_, ctx_, SCREEN_EVENT_JOYSTICK) ||
++          screen_set_session_property_pv(joystick_session_, SCREEN_PROPERTY_WINDOW,
++                                         reinterpret_cast<void**>(&window))) {
++        if (joystick_session_)
++          screen_destroy_session(joystick_session_);
++        joystick_session_ = nullptr;
++        // Do not retry on each input poll. Unbound delivery can still work.
++        classic_ = false;
++      }
++    }
++  }
+   // Liveness: confirm the poll timer is firing on-device (--qnx-trace only).
+   static unsigned long s_poll_count = 0;
+   if ((s_poll_count++ % 1250) == 0)
+@@ -219,6 +265,20 @@
+           navigator_window_state_t st = navigator_event_get_window_state(event);
+           bool visible = (st == NAVIGATOR_WINDOW_FULLSCREEN) ||
+                          (code == NAVIGATOR_WINDOW_ACTIVE);
++          foreground_ = visible;
++          if (!visible) {
++            swipe_.Reset();
++            unnamed_keypad_id_ = -1;
++            if (joystick_session_) {
++              screen_destroy_session(joystick_session_);
++              joystick_session_ = nullptr;
++            }
++            pad_.Cancel();
++            if (pad_down_) {
++              pad_down_ = false;
++              PadMouse(EF_LEFT_MOUSE_BUTTON, false);
++            }
++          }
+           const char* group = navigator_event_get_groupid(event);
+           QnxKbdLogf("KBD:nav WINDOW_STATE st=%d visible=%d\n", (int)st,
+                      visible ? 1 : 0);
+@@ -289,6 +349,11 @@
+   // flicker that worsened during navigation.
+ }
+ 
++static bool PadMouseEnabled() {
++  const char* mode = getenv("BB10_PAD_MOUSE");
++  return mode && mode[0] == '1';
++}
++
+ void QnxScreenEventSource::ProcessEvent(screen_event_t ev) {
+   int type = SCREEN_EVENT_NONE;
+   screen_get_event_property_iv(ev, SCREEN_PROPERTY_TYPE, &type);
+@@ -296,9 +361,32 @@
+     case SCREEN_EVENT_MTOUCH_TOUCH:
+     case SCREEN_EVENT_MTOUCH_MOVE:
+     case SCREEN_EVENT_MTOUCH_RELEASE:
+-      ProcessTouchEvent(ev, type);
++      if (!ProcessKeypad(ev, type))
++        ProcessTouchEvent(ev, type);
++      break;
++    case SCREEN_EVENT_JOYSTICK: {
++      if (!foreground_ || !PadMouseEnabled()) {
++        if (pad_down_) {
++          pad_down_ = false;
++          PadMouse(EF_LEFT_MOUSE_BUTTON, false);
++        }
++        break;
++      }
++      int delta[2] = {}, buttons = 0;
++      if (!screen_get_event_property_iv(ev, SCREEN_PROPERTY_DISPLACEMENT, delta) &&
++          pad_.Relative(delta[0], delta[1]) == QnxPadPointer::Action::kMotion)
++        PadMouse(0, false);
++      if (!screen_get_event_property_iv(ev, SCREEN_PROPERTY_BUTTONS, &buttons) &&
++          pad_down_ != (buttons != 0)) {
++        pad_down_ = buttons != 0;
++        PadMouse(EF_LEFT_MOUSE_BUTTON, pad_down_);
++      }
++      break;
++    }
++    case SCREEN_EVENT_NONE:
+       break;
+     case SCREEN_EVENT_KEYBOARD:
++      pad_.Key(base::TimeTicks::Now().since_origin().InMilliseconds());
+       ProcessKeyboardEvent(ev);
+       break;
+     default:
+@@ -316,6 +404,77 @@
+ }
+ 
+ }  // namespace
++
++void QnxScreenEventSource::PadMouse(int button, bool down) {
++  base::MarkQnxProcessPumpActive();
++  const auto now = base::TimeTicks::Now();
++  const int64_t ms = now.since_origin().InMilliseconds();
++  const gfx::Point point(pad_.x(), pad_.y());
++  const EventType type = button ? (down ? ET_MOUSE_PRESSED : ET_MOUSE_RELEASED)
++                               : (pad_down_ ? ET_MOUSE_DRAGGED : ET_MOUSE_MOVED);
++  const int flags = button ? button : (pad_down_ ? EF_LEFT_MOUSE_BUTTON : 0);
++  MouseEvent mouse(type, point, point, now, flags, button);
++  if (button && down) {
++    bool repeat = button == pad_button_ && ms - pad_time_ < 450 &&
++                  std::abs(pad_x_ - pad_.x()) <= 5 && std::abs(pad_y_ - pad_.y()) <= 5;
++    pad_clicks_ = repeat ? pad_clicks_ % 3 + 1 : 1;
++    pad_button_ = button;
++    pad_time_ = ms;
++    pad_x_ = pad_.x();
++    pad_y_ = pad_.y();
++  }
++  if (button)
++    mouse.SetClickCount(pad_clicks_);
++  auto target = window_manager_->SetDispatchTarget(nullptr);
++  DispatchEvent(&mouse);
++}
++
++bool QnxScreenEventSource::ProcessKeypad(screen_event_t ev, int type) {
++  screen_device_t device = nullptr;
++  char product[64] = {};
++  if (!screen_get_event_property_pv(ev, SCREEN_PROPERTY_DEVICE,
++                                    reinterpret_cast<void**>(&device)) && device)
++    screen_get_device_property_cv(device, SCREEN_PROPERTY_PRODUCT,
++                                  sizeof(product) - 1, product);
++  if (strstr(product, "touch_display"))
++    return false;
++  int pos[2] = {}, id = 0;
++  if (screen_get_event_property_iv(ev, SCREEN_PROPERTY_TOUCH_ID, &id))
++    return false;
++  const bool located = !screen_get_event_property_iv(ev, SCREEN_PROPERTY_SOURCE_POSITION, pos);
++  if (!strstr(product, "touch_keypad")) {
++    if (!keypad_session_ || product[0] || id < 0)
++      return false;
++    // The unnamed Passport surface starts beyond the 1440px LCD.
++    if (type == SCREEN_EVENT_MTOUCH_TOUCH && located && pos[1] >= 1456)
++      unnamed_keypad_id_ = id;
++    if (unnamed_keypad_id_ != id)
++      return false;
++    if (type == SCREEN_EVENT_MTOUCH_RELEASE)
++      unnamed_keypad_id_ = -1;
++  }
++  if (!foreground_ || !PadMouseEnabled() || (!located && type != SCREEN_EVENT_MTOUCH_RELEASE)) {
++    pad_.Cancel();
++    return true;
++  }
++  using Action = QnxPadPointer::Action;
++  auto now = base::TimeTicks::Now().since_origin().InMilliseconds();
++  if (type == SCREEN_EVENT_MTOUCH_TOUCH) {
++    pad_.Begin(id, pos[0], pos[1], now);
++  } else if (type == SCREEN_EVENT_MTOUCH_MOVE) {
++    if (pad_.Move(id, pos[0], pos[1]) == Action::kMotion)
++      PadMouse(0, false);
++  } else {
++    Action action = pad_.End(id, now);
++    if (action == Action::kTap || action == Action::kContext) {
++      int button = action == Action::kTap ? EF_LEFT_MOUSE_BUTTON : EF_RIGHT_MOUSE_BUTTON;
++      PadMouse(0, false);
++      PadMouse(button, true);
++      PadMouse(button, false);
++    }
++  }
++  return true;
++}
+ 
+ void QnxScreenEventSource::ProcessTouchEvent(screen_event_t ev, int type) {
+   base::MarkQnxProcessPumpActive();
+@@ -362,8 +521,33 @@
+   int tid = 0;
+   screen_get_event_property_iv(ev, SCREEN_PROPERTY_TOUCH_ID, &tid);
+   PointerDetails details(EventPointerType::kTouch, tid, 1.0f, 1.0f, 0.0f);
+-  TouchEvent touch(et, gfx::Point(x, y), base::TimeTicks::Now(), details);
+   auto target = window_manager_->SetDispatchTarget(window);
++  const auto now = base::TimeTicks::Now();
++  if (getenv("BB10_CODE_TOUCH_SCROLL")) {
++    using Result = QnxScreenSwipe::Result;
++    const auto ms = now.since_origin().InMilliseconds();
++    Result result = Result::kTouch;
++    if (et == ET_TOUCH_PRESSED)
++      swipe_.Begin(tid, x, y, ms);
++    else if (et == ET_TOUCH_MOVED)
++      result = swipe_.Move(tid, x, y, ms);
++    else
++      result = swipe_.End(tid);
++    if (result == Result::kConsumed)
++      return;
++    if (result == Result::kStartWheel || result == Result::kWheel) {
++      const gfx::Point point(swipe_.x(), swipe_.y());
++      if (result == Result::kStartWheel) {
++        TouchEvent cancel(ET_TOUCH_CANCELLED, point, now, details);
++        DispatchEvent(&cancel);
++      }
++      MouseWheelEvent wheel(gfx::Vector2d(0, swipe_.delta()), point, point,
++                            now, EF_PRECISION_SCROLLING_DELTA, 0);
++      DispatchEvent(&wheel);
++      return;
++    }
++  }
++  TouchEvent touch(et, gfx::Point(x, y), now, details);
+   DispatchEvent(&touch);
+ }
+ 
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.h
+@@ -9,6 +9,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/timer/timer.h"
+ #include "ui/events/platform/platform_event_source.h"
++#include "ui/ozone/platform/qnx_screen/qnx_pad_pointer.h"
+ #include "ui/ozone/platform/qnx_screen/qnx_shift_state.h"
+ 
+ namespace ui {
+@@ -27,6 +28,20 @@
+   void ProcessTouchEvent(screen_event_t event, int type);
+   void ProcessKeyboardEvent(screen_event_t event);
+   void RepaintToolbar();
++  void PadMouse(int button, bool down);
++  bool ProcessKeypad(screen_event_t event, int type);
++  QnxPadPointer pad_;
++  QnxScreenSwipe swipe_;
++  bool pad_down_ = false;
++  bool classic_ = false;
++  bool foreground_ = true;
++  int unnamed_keypad_id_ = -1;
++  screen_session_t keypad_session_ = nullptr;
++  screen_session_t joystick_session_ = nullptr;
++  int pad_clicks_ = 0;
++  int pad_button_ = 0;
++  int pad_x_ = 0, pad_y_ = 0;
++  int64_t pad_time_ = 0;
+ 
+   screen_context_t ctx_;
+   bool bps_initialized_ = false;
+--- a/ui/ozone/platform/qnx_screen/ozone_platform_qnx_screen.cc
++++ b/ui/ozone/platform/qnx_screen/ozone_platform_qnx_screen.cc
+@@ -100,6 +100,7 @@
+  public:
+   OzonePlatformQnxScreen() = default;
+   ~OzonePlatformQnxScreen() override {
++    event_source_.reset();
+     if (screen_ctx_) {
+       screen_destroy_context(screen_ctx_);
+       screen_ctx_ = nullptr;
+--- /dev/null
++++ b/ui/ozone/platform/qnx_screen/qnx_pad_pointer.h
+@@ -0,0 +1,187 @@
++#ifndef UI_OZONE_PLATFORM_QNX_SCREEN_QNX_PAD_POINTER_H_
++#define UI_OZONE_PLATFORM_QNX_SCREEN_QNX_PAD_POINTER_H_
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdlib>
++
++namespace ui {
++
++// Relative motion is measured in render pixels, independently of LCD touches.
++class QnxPadPointer {
++ public:
++  enum class Action { kNone, kMotion, kTap, kContext, kScroll };
++  void Configure(int width, int height) {
++    max_x_ = width - 1;
++    max_y_ = height - 1;
++    x2_ = (width / 2) * 2;
++    y2_ = (height / 2) * 2;
++  }
++  int x() const { return x2_ / 2; }
++  int y() const { return y2_ / 2; }
++  int wheel_x() const { return wheel_x_; }
++  int wheel_y() const { return wheel_y_; }
++  void Cancel() {
++    fingers_[0].id = fingers_[1].id = -1;
++    paired_ = moving_ = scrolling_ = ending_ = false;
++    wheel_x_ = wheel_y_ = 0;
++  }
++  void Key(int64_t now) {
++    Cancel();
++    quiet_until_ = now + 350;
++  }
++  void Begin(int id, int x, int y, int64_t now) {
++    if (id < 0 || now < quiet_until_ || Find(id))
++      return;
++    if (ending_ || paired_) {
++      Cancel();
++      return;
++    }
++    if (fingers_[0].id < 0) {
++      Cancel();
++      fingers_[0] = {id, x, y};
++      started_ = now;
++      return;
++    }
++    paired_ = true;
++    fingers_[1] = {id, x, y};
++    sum_x_ = fingers_[0].x + x;
++    sum_y_ = fingers_[0].y + y;
++  }
++  Action Move(int id, int x, int y) {
++    Finger* finger = Find(id);
++    if (!finger || ending_)
++      return Action::kNone;
++    int dx = x - finger->x;
++    int dy = y - finger->y;
++    if (paired_) {
++      finger->x = x;
++      finger->y = y;
++      // Use the centroid. Keep half units until both contacts have moved.
++      const int sx = fingers_[0].x + fingers_[1].x;
++      const int sy = fingers_[0].y + fingers_[1].y;
++      dx = (sx - sum_x_) / 2;
++      dy = (sy - sum_y_) / 2;
++      if (!scrolling_) {
++        if (std::abs(dx) + std::abs(dy) < 14)
++          return Action::kNone;
++        horizontal_ = std::abs(dx) > std::abs(dy);
++        scrolling_ = true;
++      }
++      sum_x_ += dx * 2;
++      sum_y_ += dy * 2;
++      wheel_x_ = horizontal_ ? dx : 0;
++      wheel_y_ = horizontal_ ? 0 : dy;
++      return wheel_x_ || wheel_y_ ? Action::kScroll : Action::kNone;
++    }
++    if (!moving_) {
++      const int distance = std::abs(dx) + std::abs(dy);
++      if (distance < 22)
++        return Action::kNone;
++      // Avoid a jump when the touch crosses the tap threshold.
++      dx -= dx * 18 / distance;
++      dy -= dy * 18 / distance;
++    }
++    finger->x = x;
++    finger->y = y;
++    moving_ = true;
++    return Relative(dx, dy * 2);
++  }
++  Action End(int id, int64_t now) {
++    Finger* finger = Find(id);
++    if (!finger)
++      return Action::kNone;
++    finger->id = -1;
++    if (paired_ && !ending_) {
++      // Ignore movement from the remaining contact until it also lifts.
++      ending_ = true;
++      return Action::kNone;
++    }
++    const bool tap = !moving_ && !scrolling_ && now - started_ < 600;
++    Action action = paired_ ? Action::kContext : Action::kTap;
++    Cancel();
++    return tap ? action : Action::kNone;
++  }
++  Action Relative(int dx, int dy) {
++    if (!dx && !dy)
++      return Action::kNone;
++    // Keep half pixels between events, including direction changes.
++    const int old_x = x(), old_y = y();
++    x2_ = std::clamp(x2_ + std::clamp(dx, -2 * max_x_, 2 * max_x_), 0, 2 * max_x_);
++    y2_ = std::clamp(y2_ + std::clamp(dy, -2 * max_y_, 2 * max_y_), 0, 2 * max_y_);
++    return x() == old_x && y() == old_y ? Action::kNone : Action::kMotion;
++  }
++
++ private:
++  int max_x_ = 719, max_y_ = 719, x2_ = 720, y2_ = 720;
++  struct Finger { int id = -1, x = 0, y = 0; };
++  Finger fingers_[2];
++  Finger* Find(int id) {
++    if (id >= 0)
++      for (auto& f : fingers_)
++        if (f.id == id) return &f;
++    return nullptr;
++  }
++  int sum_x_ = 0, sum_y_ = 0, wheel_x_ = 0, wheel_y_ = 0;
++  int64_t started_ = 0, quiet_until_ = 0;
++  bool paired_ = false, moving_ = false, scrolling_ = false;
++  bool ending_ = false, horizontal_ = false;
++};
++
++// A short tap stays on the normal Chromium touch path. Once vertical
++// travel crosses the slop, cancel the pending tap before the first wheel.
++class QnxScreenSwipe {
++ public:
++  enum class Result { kTouch, kStartWheel, kWheel, kConsumed };
++  int x() const { return x_; }
++  int y() const { return y_; }
++  int delta() const { return delta_; }
++  void Reset() { id_ = -1; scrolling_ = false; }
++  void Begin(int id, int x, int y, int64_t now) {
++    if (id_ >= 0 && id != id_) {
++      if (!scrolling_)
++        Reset();
++      return;
++    }
++    id_ = id;
++    x_ = x;
++    y_ = last_ = y;
++    started_ = now;
++    scrolling_ = false;
++  }
++  Result Move(int id, int x, int y, int64_t now) {
++    if (id_ < 0 || id != id_)
++      return Result::kTouch;
++    bool first = !scrolling_;
++    delta_ = y - last_;
++    if (first) {
++      if (now - started_ > 500 || (std::abs(x - x_) >= 8 &&
++          std::abs(x - x_) > std::abs(delta_))) {
++        Reset();
++        return Result::kTouch;
++      }
++      if (std::abs(delta_) < 8)
++        return Result::kTouch;
++      scrolling_ = true;
++    }
++    last_ = y;
++    if (!delta_)
++      return Result::kConsumed;
++    return first ? Result::kStartWheel : Result::kWheel;
++  }
++  Result End(int id) {
++    if (id_ < 0 || id != id_)
++      return Result::kTouch;
++    bool consumed = scrolling_;
++    Reset();
++    return consumed ? Result::kConsumed : Result::kTouch;
++  }
++
++ private:
++  int id_ = -1, x_ = 0, y_ = 0, last_ = 0, delta_ = 0;
++  int64_t started_ = 0;
++  bool scrolling_ = false;
++};
++
++}  // namespace ui
++#endif
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.cc
+@@ -5,6 +5,7 @@
+ namespace ui {
+ 
+ namespace {
++QnxKeyboardHeightCallback g_keyboard_height_callback = nullptr;
+ QnxScreenTouchCallback g_touch_callback = nullptr;
+ QnxScreenKeyCallback g_key_callback = nullptr;
+ QnxScreenExitCallback g_exit_callback = nullptr;
+@@ -12,6 +13,15 @@
+ QnxScreenInvokeUriCallback g_invoke_uri_callback = nullptr;
+ QnxScreenNotificationResponseCallback g_notification_response_callback = nullptr;
+ QnxScreenActiveGroupCallback g_active_group_callback = nullptr;
++}
++
++void SetQnxKeyboardHeightCallback(QnxKeyboardHeightCallback callback) {
++  g_keyboard_height_callback = callback;
++}
++
++void NotifyQnxKeyboardHeight(int height) {
++  if (g_keyboard_height_callback)
++    g_keyboard_height_callback(height);
+ }
+ 
+ void SetQnxScreenTouchCallback(QnxScreenTouchCallback cb) {
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h
+@@ -5,6 +5,10 @@
+ #define UI_OZONE_PLATFORM_QNX_SCREEN_QNX_SCREEN_INPUT_CALLBACK_H_
+ 
+ namespace ui {
++
++using QnxKeyboardHeightCallback = void (*)(int height);
++void SetQnxKeyboardHeightCallback(QnxKeyboardHeightCallback callback);
++void NotifyQnxKeyboardHeight(int height);
+ 
+ // Returns true if the event was consumed by the toolbar.
+ using QnxScreenTouchCallback = bool (*)(int type, int x, int y);
+--- a/ui/ozone/platform/qnx_screen/qnx_virtual_keyboard_controller.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_virtual_keyboard_controller.cc
+@@ -1,6 +1,7 @@
+ // Copyright 2025 SW7FT. All rights reserved.
+ 
+ #include "ui/ozone/platform/qnx_screen/qnx_virtual_keyboard_controller.h"
++#include "ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h"
+ 
+ #include <bps/bps.h>
+ #include <bps/navigator.h>
+@@ -152,8 +153,7 @@
+         int h = 0;
+         if (virtualkeyboard_get_height(&h) == BPS_SUCCESS && h > 0)
+           UpdateKeyboardHeight(h);
+-        else
+-          NotifyVisible();
++        NotifyVisible();
+       } else if (st == NAVIGATOR_KEYBOARD_CLOSED) {
+         visible_ = false;
+         keyboard_height_px_ = 0;
+@@ -250,6 +250,8 @@
+                       : rh / 2;
+   const int kb_h = (keyboard_height_px_ > 0) ? keyboard_height_px_ : rh / 3;
+   const gfx::Rect keyboard_rect(0, top, rw, kb_h);
++  if (keyboard_height_px_ > 0)
++    NotifyQnxKeyboardHeight(keyboard_height_px_);
+ 
+   if (input_method_)
+     input_method_->SetVirtualKeyboardBounds(keyboard_rect);
+@@ -259,6 +261,7 @@
+ }
+ 
+ void QnxVirtualKeyboardController::NotifyHidden() {
++  NotifyQnxKeyboardHeight(0);
+   if (input_method_)
+     input_method_->SetVirtualKeyboardBounds(gfx::Rect());
+ 

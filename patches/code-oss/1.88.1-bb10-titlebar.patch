@@ -1,0 +1,23 @@
+diff --git a/src/vs/workbench/browser/parts/titlebar/titlebarPart.ts b/src/vs/workbench/browser/parts/titlebar/titlebarPart.ts
+index 6439d95..edf8604 100644
+--- a/src/vs/workbench/browser/parts/titlebar/titlebarPart.ts
++++ b/src/vs/workbench/browser/parts/titlebar/titlebarPart.ts
+@@ -17,7 +17,7 @@ import { IBrowserWorkbenchEnvironmentService } from 'vs/workbench/services/envir
+ import { IThemeService } from 'vs/platform/theme/common/themeService';
+ import { ThemeIcon } from 'vs/base/common/themables';
+ import { TITLE_BAR_ACTIVE_BACKGROUND, TITLE_BAR_ACTIVE_FOREGROUND, TITLE_BAR_INACTIVE_FOREGROUND, TITLE_BAR_INACTIVE_BACKGROUND, TITLE_BAR_BORDER, WORKBENCH_BACKGROUND } from 'vs/workbench/common/theme';
+-import { isMacintosh, isWindows, isLinux, isWeb, isNative, platformLocale } from 'vs/base/common/platform';
++import { isMacintosh, isWindows, isLinux, isWeb, isNative, isQNX, platformLocale } from 'vs/base/common/platform';
+ import { Color } from 'vs/base/common/color';
+ import { EventType, EventHelper, Dimension, append, $, addDisposableListener, prepend, reset, getWindow, getWindowId, isAncestor, getActiveDocument } from 'vs/base/browser/dom';
+ import { CustomMenubarControl } from 'vs/workbench/browser/parts/titlebar/menubarControl';
+@@ -458,7 +458,8 @@ export class BrowserTitlebarPart extends Part implements ITitlebarPart {
+ 			}
+ 		}
+ 
+-		if (!hasNativeTitlebar(this.configurationService, this.titleBarStyle)) {
++		// BB10 Navigator owns the app card and window controls.
++		if (!isQNX && !hasNativeTitlebar(this.configurationService, this.titleBarStyle)) {
+ 			this.primaryWindowControls = append(primaryControlLocation === 'left' ? this.leftContent : this.rightContent, $('div.window-controls-container.primary'));
+ 			append(primaryControlLocation === 'left' ? this.rightContent : this.leftContent, $('div.window-controls-container.secondary'));
+ 		}

@@ -1,0 +1,250 @@
+--- a/src/linux/InotifyBackend.cc
++++ b/src/linux/InotifyBackend.cc
+@@ -2,27 +2,27 @@
+ #include <poll.h>
+ #include <unistd.h>
+ #include "InotifyBackend.hh"
++#include "bb10-inotify.h"
+ 
+ #define INOTIFY_MASK \
+   IN_ATTRIB | IN_CREATE | IN_DELETE | \
+   IN_DELETE_SELF | IN_MODIFY | IN_MOVE_SELF | IN_MOVED_FROM | \
+   IN_MOVED_TO | IN_DONT_FOLLOW | IN_ONLYDIR | IN_EXCL_UNLINK
+ #define BUFFER_SIZE 8192
+-#define CONVERT_TIME(ts) ((uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec)
+-
+-void InotifyBackend::start() {
+-  // Create a pipe that we will write to when we want to end the thread.
+-  int err = pipe2(mPipe, O_CLOEXEC | O_NONBLOCK);
+-  if (err == -1) {
+-    throw std::runtime_error(std::string("Unable to open pipe: ") + strerror(errno));
+-  }
+-
+-  // Init inotify file descriptor.
+-  mInotify = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
++
++InotifyBackend::InotifyBackend() {
++  mInotify = openInotify();
+   if (mInotify == -1) {
+     throw std::runtime_error(std::string("Unable to initialize inotify: ") + strerror(errno));
+   }
+-
++  if (openWatchPipe(mPipe) == -1) {
++    const int error = errno;
++    close(mInotify);
++    throw std::runtime_error(std::string("Unable to open pipe: ") + strerror(error));
++  }
++}
++
++void InotifyBackend::start() {
+   pollfd pollfds[2];
+   pollfds[0].fd = mPipe[0];
+   pollfds[0].events = POLLIN;
+@@ -36,6 +36,9 @@
+   // Loop until we get an event from the pipe.
+   while (true) {
+     int result = poll(pollfds, 2, 500);
++    if (result < 0 && errno == EINTR) {
++      continue;
++    }
+     if (result < 0) {
+       throw std::runtime_error(std::string("Unable to poll: ") + strerror(errno));
+     }
+@@ -49,16 +52,17 @@
+     }
+   }
+ 
++}
++
++InotifyBackend::~InotifyBackend() {
++  if (mThread.joinable() && mThread.get_id() != std::this_thread::get_id()) {
++    while (write(mPipe[1], "X", 1) == -1 && errno == EINTR) {
++    }
++    mThread.join();
++  }
+   close(mPipe[0]);
+   close(mPipe[1]);
+   close(mInotify);
+-
+-  mEndedSignal.notify();
+-}
+-
+-InotifyBackend::~InotifyBackend() {
+-  write(mPipe[1], "X", 1);
+-  mEndedSignal.wait();
+ }
+ 
+ // This function is called by Backend::watch which takes a lock on mMutex
+@@ -101,6 +105,9 @@
+   while (true) {
+     int n = read(mInotify, &buf, BUFFER_SIZE);
+     if (n < 0) {
++      if (errno == EINTR) {
++        continue;
++      }
+       if (errno == EAGAIN || errno == EWOULDBLOCK) {
+         break;
+       }
+@@ -168,8 +175,10 @@
+     struct stat st;
+     // Use lstat to avoid resolving symbolic links that we cannot watch anyway
+     // https://github.com/parcel-bundler/watcher/issues/76
+-    lstat(path.c_str(), &st);
+-    DirEntry *entry = sub->tree->add(path, CONVERT_TIME(st.st_mtim), S_ISDIR(st.st_mode));
++    if (lstat(path.c_str(), &st) != 0) {
++      return false;
++    }
++    DirEntry *entry = sub->tree->add(path, watchMtime(st), S_ISDIR(st.st_mode));
+ 
+     if (entry->isDir) {
+       bool success = watchDir(*watcher, path, sub->tree);
+@@ -182,8 +191,10 @@
+     watcher->mEvents.update(path);
+ 
+     struct stat st;
+-    stat(path.c_str(), &st);
+-    sub->tree->update(path, CONVERT_TIME(st.st_mtim));
++    if (stat(path.c_str(), &st) != 0) {
++      return false;
++    }
++    sub->tree->update(path, watchMtime(st));
+   } else if (event->mask & (IN_DELETE | IN_DELETE_SELF | IN_MOVED_FROM | IN_MOVE_SELF)) {
+     bool isSelfEvent = (event->mask & (IN_DELETE_SELF | IN_MOVE_SELF));
+     // Ignore delete/move self events unless this is the recursive watch root
+--- a/src/linux/InotifyBackend.hh
++++ b/src/linux/InotifyBackend.hh
+@@ -15,6 +15,7 @@
+ 
+ class InotifyBackend : public BruteForceBackend {
+ public:
++  InotifyBackend();
+   void start() override;
+   ~InotifyBackend();
+   void subscribe(Watcher &watcher) override;
+@@ -23,7 +24,6 @@
+   int mPipe[2];
+   int mInotify;
+   std::unordered_multimap<int, std::shared_ptr<InotifySubscription>> mSubscriptions;
+-  Signal mEndedSignal;
+ 
+   bool watchDir(Watcher &watcher, std::string path, std::shared_ptr<DirTree> tree);
+   void handleEvents();
+--- a/src/unix/legacy.cc
++++ b/src/unix/legacy.cc
+@@ -1,76 +1,8 @@
+-#include <string>
++#include "../shared/BruteForceBackend.hh"
++#include "bb10-directory.hh"
+ 
+-// weird error on linux
+-#ifdef __THROW
+-#undef __THROW
+-#endif
+-#define __THROW
+-
+-#ifdef _LIBC
+-# include <include/sys/stat.h>
+-#else
+-# include <sys/stat.h>
+-#endif
+-#include <dirent.h>
+-#include <unistd.h>
+-
+-#include "../DirTree.hh"
+-#include "../shared/BruteForceBackend.hh"
+-
+-#define CONVERT_TIME(ts) ((uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec)
+-#if __APPLE__
+-#define st_mtim st_mtimespec
+-#endif
+-#define ISDOT(a) (a[0] == '.' && (!a[1] || (a[1] == '.' && !a[2])))
+-
+-void iterateDir(Watcher &watcher, const std::shared_ptr <DirTree> tree, const char *relative, int parent_fd, const std::string &dirname) {
+-    int open_flags = (O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOCTTY | O_NONBLOCK | O_NOFOLLOW);
+-    int new_fd = openat(parent_fd, relative, open_flags);
+-    if (new_fd == -1) {
+-        if (errno == EACCES) {
+-            return; // ignore insufficient permissions
+-        }
+-
+-        throw WatcherError(strerror(errno), &watcher);
+-    }
+-
+-    struct stat rootAttributes;
+-    fstatat(new_fd, ".", &rootAttributes, AT_SYMLINK_NOFOLLOW);
+-    tree->add(dirname, CONVERT_TIME(rootAttributes.st_mtim), true);
+-
+-    if (DIR *dir = fdopendir(new_fd)) {
+-        while (struct dirent *ent = (errno = 0, readdir(dir))) {
+-            if (ISDOT(ent->d_name)) continue;
+-
+-            std::string fullPath = dirname + "/" + ent->d_name;
+-
+-            if (!watcher.isIgnored(fullPath)) {
+-                struct stat attrib;
+-                fstatat(new_fd, ent->d_name, &attrib, AT_SYMLINK_NOFOLLOW);
+-                bool isDir = ent->d_type == DT_DIR;
+-
+-                if (isDir) {
+-                    iterateDir(watcher, tree, ent->d_name, new_fd, fullPath);
+-                } else {
+-                    tree->add(fullPath, CONVERT_TIME(attrib.st_mtim), isDir);
+-                }
+-            }
+-        }
+-
+-        closedir(dir);
+-    } else {
+-        close(new_fd);
+-    }
+-
+-    if (errno) {
+-        throw WatcherError(strerror(errno), &watcher);
+-    }
++void BruteForceBackend::readTree(Watcher &watcher, std::shared_ptr<DirTree> tree) {
++  readWatchDirectory(watcher, tree, tree->root, [&](const char *error) {
++    return WatcherError(error, &watcher);
++  });
+ }
+-
+-void BruteForceBackend::readTree(Watcher &watcher, std::shared_ptr <DirTree> tree) {
+-    int fd = open(watcher.mDir.c_str(), O_RDONLY);
+-    if (fd) {
+-        iterateDir(watcher, tree, ".", fd, watcher.mDir);
+-        close(fd);
+-    }
+-}
+--- a/src/binding.cc
++++ b/src/binding.cc
+@@ -143,8 +143,13 @@
+     return env.Null();
+   }
+ 
+-  Runner *runner = new Runner(info.Env(), info[0], info[1], info[2]);
+-  return runner->queue();
++  try {
++    Runner *runner = new Runner(info.Env(), info[0], info[1], info[2]);
++    return runner->queue();
++  } catch (const std::exception &error) {
++    Napi::Error::New(env, error.what()).ThrowAsJavaScriptException();
++    return env.Null();
++  }
+ }
+ 
+ Value writeSnapshot(const CallbackInfo& info) {
+@@ -222,8 +227,13 @@
+     return env.Null();
+   }
+ 
+-  Runner *runner = new Runner(info.Env(), info[0], info[1], info[2]);
+-  return runner->queue();
++  try {
++    Runner *runner = new Runner(info.Env(), info[0], info[1], info[2]);
++    return runner->queue();
++  } catch (const std::exception &error) {
++    Napi::Error::New(env, error.what()).ThrowAsJavaScriptException();
++    return env.Null();
++  }
+ }
+ 
+ Value subscribe(const CallbackInfo& info) {

@@ -1,0 +1,26 @@
+diff --git a/core/fpdfapi/render/cpdf_renderstatus.cpp b/core/fpdfapi/render/cpdf_renderstatus.cpp
+index d86c2f6..b5ca248 100644
+--- a/core/fpdfapi/render/cpdf_renderstatus.cpp
++++ b/core/fpdfapi/render/cpdf_renderstatus.cpp
+@@ -491,7 +491,7 @@ void CPDF_RenderStatus::ProcessClipPath(const CPDF_ClipPath& ClipPath,
+     } else {
+       m_pDevice->SetClip_PathFill(
+           *pPath, &mtObj2Device,
+-          CFX_FillRenderOptions(ClipPath.GetClipType(i)));
++          CFX_FillRenderOptions{.fill_type = ClipPath.GetClipType(i)});
+     }
+   }
+ 
+diff --git a/fxjs/fx_date_helpers.cpp b/fxjs/fx_date_helpers.cpp
+index 3d7d1f3..767c689 100644
+--- a/fxjs/fx_date_helpers.cpp
++++ b/fxjs/fx_date_helpers.cpp
+@@ -161,7 +161,7 @@ int DateFromTime(double t) {
+ size_t FindSubWordLength(const WideString& str, size_t nStart) {
+   pdfium::span<const wchar_t> data = str.span();
+   size_t i = nStart;
+-  while (i < data.size() && iswalnum(data[i]))
++  while (i < data.size() && (iswalnum)(data[i]))
+     ++i;
+   return i - nStart;
+ }

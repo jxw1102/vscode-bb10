@@ -1,0 +1,14 @@
+diff --git a/content/browser/child_process_launcher_helper_qnx.cc b/content/browser/child_process_launcher_helper_qnx.cc
+--- a/content/browser/child_process_launcher_helper_qnx.cc
++++ b/content/browser/child_process_launcher_helper_qnx.cc
+@@ -272,10 +272,6 @@
+   (void)priority;
+ }
+ 
+-ZygoteCommunication* ChildProcessLauncherHelper::GetZygoteForLaunch() {
+-  return nullptr;
+-}
+-
+ base::File OpenFileToShare(const base::FilePath& path,
+                            base::MemoryMappedFile::Region* region) {
+   base::FilePath exe_dir;

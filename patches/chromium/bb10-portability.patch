@@ -1,0 +1,148 @@
+diff --git a/third_party/libevent/event_tagging.c b/third_party/libevent/event_tagging.c
+--- a/third_party/libevent/event_tagging.c
++++ b/third_party/libevent/event_tagging.c
+@@ -54,7 +54,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#ifndef WIN32
++#if !defined(WIN32) && !defined(__QNXNTO__)
+ #include <syslog.h>
+ #endif
+ #ifdef HAVE_UNISTD_H
+diff --git a/third_party/libevent/http.c b/third_party/libevent/http.c
+--- a/third_party/libevent/http.c
++++ b/third_party/libevent/http.c
+@@ -67,7 +67,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+-#ifndef WIN32
++#if !defined(WIN32) && !defined(__QNXNTO__)
+ #include <syslog.h>
+ #endif
+ #include <signal.h>
+diff --git a/third_party/lzma_sdk/C/CpuArch.c b/third_party/lzma_sdk/C/CpuArch.c
+--- a/third_party/lzma_sdk/C/CpuArch.c
++++ b/third_party/lzma_sdk/C/CpuArch.c
+@@ -417,7 +417,7 @@
+ 
+ #include <sys/auxv.h>
+ 
+-#if !defined(ARMV8_OS_FUCHSIA)
++#if !defined(ARMV8_OS_FUCHSIA) && !defined(__QNXNTO__)
+ #define USE_HWCAP
+ #endif // !defined(ARMV8_OS_FUCHSIA)
+ 
+diff --git a/gpu/config/gpu_driver_bug_workarounds.h b/gpu/config/gpu_driver_bug_workarounds.h
+index 1951c8b322..46472a0e87 100644
+--- a/gpu/config/gpu_driver_bug_workarounds.h
++++ b/gpu/config/gpu_driver_bug_workarounds.h
+@@ -5,6 +5,8 @@
+ #ifndef GPU_CONFIG_GPU_DRIVER_BUG_WORKAROUNDS_H_
+ #define GPU_CONFIG_GPU_DRIVER_BUG_WORKAROUNDS_H_
+ 
++#include <stdint.h>
++
+ #include <vector>
+ 
+ #include "build/build_config.h"
+diff --git a/media/base/video_transformation.h b/media/base/video_transformation.h
+index 3b42329f93..bec8357b1c 100644
+--- a/media/base/video_transformation.h
++++ b/media/base/video_transformation.h
+@@ -5,6 +5,8 @@
+ #ifndef MEDIA_BASE_VIDEO_TRANSFORMATION_H_
+ #define MEDIA_BASE_VIDEO_TRANSFORMATION_H_
+ 
++#include <stdint.h>
++
+ #include <string>
+ 
+ #include "base/numerics/math_constants.h"
+diff --git a/components/dom_distiller/core/url_utils.h b/components/dom_distiller/core/url_utils.h
+index 4b37325235..38606e0d1d 100644
+--- a/components/dom_distiller/core/url_utils.h
++++ b/components/dom_distiller/core/url_utils.h
+@@ -5,6 +5,8 @@
+ #ifndef COMPONENTS_DOM_DISTILLER_CORE_URL_UTILS_H_
+ #define COMPONENTS_DOM_DISTILLER_CORE_URL_UTILS_H_
+ 
++#include <stdint.h>
++
+ #include <string>
+ 
+ #include "base/strings/string_piece_forward.h"
+diff --git a/printing/mojom/printing_context_mojom_traits.cc b/printing/mojom/printing_context_mojom_traits.cc
+index 42dea5fe0f..8182e06ab6 100644
+--- a/printing/mojom/printing_context_mojom_traits.cc
++++ b/printing/mojom/printing_context_mojom_traits.cc
+@@ -65,7 +65,7 @@ bool StructTraits<printing::mojom::PageSetupDataView, printing::PageSetup>::
+     return false;
+   if (page_setup.content_area() != content_area)
+     return false;
+-  if (page_setup.effective_margins() != effective_margins) {
++  if (!(page_setup.effective_margins() == effective_margins)) {
+     return false;
+   }
+ 
+diff --git a/third_party/zxcvbn-cpp/native-src/zxcvbn/matching.cpp b/third_party/zxcvbn-cpp/native-src/zxcvbn/matching.cpp
+index a0de90d0c7..c6c1e4eb59 100644
+--- a/third_party/zxcvbn-cpp/native-src/zxcvbn/matching.cpp
++++ b/third_party/zxcvbn-cpp/native-src/zxcvbn/matching.cpp
+@@ -22,18 +22,6 @@
+ #include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ 
+-// QNX's libstdc++ 9.3 is missing std::stoul.
+-#ifdef __QNX__
+-#include <cstdlib>
+-namespace std {
+-  inline unsigned long stoul(const std::string& s, std::size_t* pos = nullptr, int base = 10) {
+-    char* end = nullptr;
+-    unsigned long result = ::strtoul(s.c_str(), &end, base);
+-    if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
+-    return result;
+-  }
+-}
+-#endif
+ #include "third_party/icu/source/common/unicode/unistr.h"
+ #include "third_party/icu/source/i18n/unicode/regex.h"
+ 
+diff --git a/third_party/zxcvbn-cpp/native-src/zxcvbn/scoring.cpp b/third_party/zxcvbn-cpp/native-src/zxcvbn/scoring.cpp
+index 14f0de8c24..ba313683e1 100644
+--- a/third_party/zxcvbn-cpp/native-src/zxcvbn/scoring.cpp
++++ b/third_party/zxcvbn-cpp/native-src/zxcvbn/scoring.cpp
+@@ -11,19 +11,6 @@
+ 
+ #include "base/no_destructor.h"
+ 
+-// QNX's libstdc++ 9.3 is missing std::stoul.
+-#ifdef __QNX__
+-#include <cstdlib>
+-namespace std {
+-  inline unsigned long stoul(const std::string& s, std::size_t* pos = nullptr, int base = 10) {
+-    char* end = nullptr;
+-    unsigned long result = ::strtoul(s.c_str(), &end, base);
+-    if (pos) *pos = static_cast<std::size_t>(end - s.c_str());
+-    return result;
+-  }
+-}
+-#endif
+-
+ namespace std {
+ 
+ template<class T, class U>
+diff --git a/components/autofill/core/browser/strike_databases/strike_database_base.h b/components/autofill/core/browser/strike_databases/strike_database_base.h
+index 30761ce374..2c845297cd 100644
+--- a/components/autofill/core/browser/strike_databases/strike_database_base.h
++++ b/components/autofill/core/browser/strike_databases/strike_database_base.h
+@@ -5,6 +5,8 @@
+ #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_STRIKE_DATABASES_STRIKE_DATABASE_BASE_H_
+ #define COMPONENTS_AUTOFILL_CORE_BROWSER_STRIKE_DATABASES_STRIKE_DATABASE_BASE_H_
+ 
++#include <stdint.h>
++
+ #include <map>
+ #include <string>
+ #include <vector>

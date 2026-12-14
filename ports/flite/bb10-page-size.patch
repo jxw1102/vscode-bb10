@@ -1,0 +1,36 @@
+diff --git a/src/utils/cst_mmap_posix.c b/src/utils/cst_mmap_posix.c
+--- a/src/utils/cst_mmap_posix.c
++++ b/src/utils/cst_mmap_posix.c
+@@ -47,27 +47,20 @@
+ #include "cst_alloc.h"
+ 
+ 
+-#ifdef __QNXNTO__
+-#include <sys/syspage.h>
+-#define getpagesize() (SYSPAGE_ENTRY( system_private )->PAGE_SIZE)
+-// #define getpagesize() (sysconf(_SC_PAGESIZE))
+-#else
++#ifndef __QNXNTO__
+ #define MAP_NOSYNCFILE 0
+ #endif
+-// #define __page_size PAGE_SIZE
+ 
+ 
+ cst_filemap *cst_mmap_file(const char *path)
+ {
+     cst_filemap *fmap = NULL;
+-    size_t pgsize;
++    long pgsize;
+     struct stat buf;
+     int fd;
+-    // unsigned int __page_size = PAGE_SIZE;
+-
+-
+-     pgsize = getpagesize();
+-    // pgsize = PAGE_SIZE;
++    pgsize = sysconf(_SC_PAGESIZE);
++    if (pgsize <= 0)
++        return NULL;
+ 
+     if ((fd = open(path, O_RDONLY)) < 0) {
+ 	perror("cst_mmap_file: Failed to open file");

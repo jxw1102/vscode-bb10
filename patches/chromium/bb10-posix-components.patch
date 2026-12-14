@@ -1,0 +1,116 @@
+diff --git a/base/debug/stack_trace_posix.cc b/base/debug/stack_trace_posix.cc
+index 5938b46975..71c01107b8 100644
+--- a/base/debug/stack_trace_posix.cc
++++ b/base/debug/stack_trace_posix.cc
+@@ -15,7 +15,9 @@
+ #include <string.h>
+ #include <sys/param.h>
+ #include <sys/stat.h>
++#if defined(__linux__)
+ #include <sys/syscall.h>
++#endif
+ #include <sys/types.h>
+ #include <unistd.h>
+ #if BUILDFLAG(IS_QNX)
+diff --git a/base/process/launch_posix.cc b/base/process/launch_posix.cc
+index ecf9ee2a43..f65a814323 100644
+--- a/base/process/launch_posix.cc
++++ b/base/process/launch_posix.cc
+@@ -15,7 +15,9 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <sys/resource.h>
++#if defined(__linux__)
+ #include <sys/syscall.h>
++#endif
+ #include <sys/time.h>
+ #include <sys/types.h>
+ #include <sys/wait.h>
+diff --git a/base/rand_util_posix.cc b/base/rand_util_posix.cc
+index 4982a4556f..e52add0920 100644
+--- a/base/rand_util_posix.cc
++++ b/base/rand_util_posix.cc
+@@ -8,7 +8,9 @@
+ #include <fcntl.h>
+ #include <stddef.h>
+ #include <stdint.h>
++#if defined(__linux__)
+ #include <sys/syscall.h>
++#endif
+ #include <sys/utsname.h>
+ #include <unistd.h>
+ 
+diff --git a/components/feedback/redaction_tool/redaction_tool.cc b/components/feedback/redaction_tool/redaction_tool.cc
+index 8be265aad0..739c6060b1 100644
+--- a/components/feedback/redaction_tool/redaction_tool.cc
++++ b/components/feedback/redaction_tool/redaction_tool.cc
+@@ -316,7 +316,7 @@ bool ShouldSkipIPAddress(std::string_view skipped) {
+   // USB paths can be confused with IPv4 Addresses because they can look
+   // similar: n-n.n.n.n . Ignore replacement if previous char is `-`
+   static const std::string_view dash("-");
+-  return skipped.ends_with(dash);
++  return base::EndsWith(skipped, dash);
+ }
+ 
+ // Helper macro: Non capturing group
+@@ -1144,19 +1144,19 @@ bool IsUrlExempt(std::string_view url,
+ 
+   // Last part of an SELinux context is misdetected as a URL.
+   // e.g. "u:object_r:system_data_file:s0:c512,c768"
+-  if (url.starts_with("file:s0")) {
++  if (base::StartsWith(url, "file:s0")) {
+     return true;
+   }
+ 
+   // Check for chrome:// URLs that are exempt.
+-  if (url.starts_with("chrome://")) {
++  if (base::StartsWith(url, "chrome://")) {
+     // We allow everything in chrome://resources/.
+-    if (url.starts_with("chrome://resources/")) {
++    if (base::StartsWith(url, "chrome://resources/")) {
+       return true;
+     }
+ 
+     // We allow chrome://*/crisper.js.
+-    if (url.ends_with("/crisper.js")) {
++    if (base::EndsWith(url, "/crisper.js")) {
+       return true;
+     }
+ 
+@@ -1168,12 +1168,12 @@ bool IsUrlExempt(std::string_view url,
+   }
+ 
+   // Exempt URLs of the format chrome-extension://<first-party-id>/*.js
+-  if (!url.starts_with("chrome-extension://")) {
++  if (!base::StartsWith(url, "chrome-extension://")) {
+     return false;
+   }
+ 
+   // These must end with a .js extension.
+-  if (!url.ends_with(".js")) {
++  if (!base::EndsWith(url, ".js")) {
+     return false;
+   }
+ 
+@@ -1182,7 +1182,7 @@ bool IsUrlExempt(std::string_view url,
+   const std::string_view url_sub =
+       url.substr(sizeof("chrome-extension://") - 1);
+   while (test_id) {
+-    if (url_sub.starts_with(test_id)) {
++    if (base::StartsWith(url_sub, test_id)) {
+       return true;
+     }
+     test_id = first_party_extension_ids[++i];
+diff --git a/components/update_client/update_query_params.cc b/components/update_client/update_query_params.cc
+index a5223121e7..3533b09cb6 100644
+--- a/components/update_client/update_query_params.cc
++++ b/components/update_client/update_query_params.cc
+@@ -42,6 +42,8 @@ const char kOs[] =
+     "fuchsia";
+ #elif BUILDFLAG(IS_OPENBSD)
+     "openbsd";
++#elif BUILDFLAG(IS_QNX)
++    "qnx";
+ #else
+ #error "unknown os"
+ #endif

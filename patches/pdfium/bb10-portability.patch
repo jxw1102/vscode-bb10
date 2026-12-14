@@ -1,0 +1,12 @@
+diff --git a/core/fxcrt/fx_extension.h b/core/fxcrt/fx_extension.h
+--- a/core/fxcrt/fx_extension.h
++++ b/core/fxcrt/fx_extension.h
+@@ -99,7 +99,7 @@
+ }
+ 
+ inline bool FXSYS_IsDecimalDigit(wchar_t c) {
+-  return !((c & 0xFFFFFF80) || !iswdigit(c));
++  return c >= L'0' && c <= L'9';
+ }
+ 
+ inline int FXSYS_DecimalCharToInt(char c) {

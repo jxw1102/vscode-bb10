@@ -1,0 +1,166 @@
+diff --git a/shell/browser/native_window_views.cc b/shell/browser/native_window_views.cc
+--- a/shell/browser/native_window_views.cc
++++ b/shell/browser/native_window_views.cc
+@@ -16,6 +16,10 @@
+ #endif
+ 
+ #include "shell/browser/native_window_views.h"
++
++#if BUILDFLAG(IS_QNX)
++#include "ui/aura/scoped_window_event_targeting_blocker.h"
++#endif
+ 
+ #if BUILDFLAG(IS_WIN)
+ #include <dwmapi.h>
+@@ -606,6 +610,8 @@
+ bool NativeWindowViews::IsEnabled() {
+ #if BUILDFLAG(IS_WIN)
+   return ::IsWindowEnabled(GetAcceleratedWidget());
++#elif BUILDFLAG(IS_QNX)
++  return !input_blocker_;
+ #elif BUILDFLAG(IS_LINUX)
+ #if defined(USE_OZONE_PLATFORM_X11)
+   if (IsX11())
+@@ -648,6 +654,13 @@
+ 
+ #if BUILDFLAG(IS_WIN)
+   ::EnableWindow(GetAcceleratedWidget(), enable);
++#elif BUILDFLAG(IS_QNX)
++  if (enable) {
++    input_blocker_.reset();
++  } else if (auto* window = GetNativeWindow()) {
++    input_blocker_ =
++        std::make_unique<aura::ScopedWindowEventTargetingBlocker>(window);
++  }
+ #elif defined(USE_OZONE_PLATFORM_X11)
+   if (IsX11()) {
+     views::DesktopWindowTreeHostPlatform* tree_host =
+@@ -664,7 +677,7 @@
+ #endif
+ }
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_QNX)
+ void NativeWindowViews::Maximize() {
+   if (IsVisible()) {
+     widget()->Maximize();
+@@ -1050,6 +1063,8 @@
+         static_cast<WinFrameView*>(widget()->non_client_view()->frame_view());
+     frame_view->caption_button_container()->UpdateButtons();
+   }
++#elif BUILDFLAG(IS_QNX)
++  closable_ = closable;
+ #endif
+ }
+ 
+@@ -1064,6 +1079,8 @@
+     return false;
+   }
+   return !(info.fState & MFS_DISABLED);
++#elif BUILDFLAG(IS_QNX)
++  return closable_;
+ #elif BUILDFLAG(IS_LINUX)
+   return true;
+ #endif
+@@ -1728,7 +1745,7 @@
+ bool NativeWindowViews::CanMinimize() const {
+ #if BUILDFLAG(IS_WIN)
+   return minimizable_;
+-#elif BUILDFLAG(IS_LINUX)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_QNX)
+   return true;
+ #endif
+ }
+diff --git a/shell/browser/native_window_views.h b/shell/browser/native_window_views.h
+--- a/shell/browser/native_window_views.h
++++ b/shell/browser/native_window_views.h
+@@ -27,6 +27,12 @@
+ #include "base/win/scoped_gdi_object.h"
+ #include "shell/browser/ui/win/taskbar_host.h"
+ 
++#endif
++
++#if BUILDFLAG(IS_QNX)
++namespace aura {
++class ScopedWindowEventTargetingBlocker;
++}  // namespace aura
+ #endif
+ 
+ namespace electron {
+@@ -270,6 +276,9 @@
+ #if defined(USE_OZONE_PLATFORM_X11)
+   // To disable the mouse events.
+   std::unique_ptr<EventDisabler> event_disabler_;
++#elif BUILDFLAG(IS_QNX)
++  std::unique_ptr<aura::ScopedWindowEventTargetingBlocker> input_blocker_;
++  bool closable_ = true;
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN)
+diff --git a/shell/browser/ui/file_dialog_qnx.cc b/shell/browser/ui/file_dialog_qnx.cc
+--- a/shell/browser/ui/file_dialog_qnx.cc
++++ b/shell/browser/ui/file_dialog_qnx.cc
+@@ -5,12 +5,13 @@
+ 
+ #include <algorithm>
+ #include <memory>
++#include <utility>
+ 
+ #include "base/functional/bind.h"
+ #include "base/run_loop.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "shell/browser/javascript_environment.h"
+-#include "shell/browser/native_window.h"
++#include "shell/browser/native_window_views.h"
+ #include "shell/common/gin_converters/file_path_converter.h"
+ #include "ui/shell_dialogs/select_file_dialog.h"
+ #include "ui/shell_dialogs/select_file_policy.h"
+@@ -33,7 +34,10 @@
+       : dialog_(Dialog::Create(this, nullptr)),
+         completion_(std::move(completion)) {}
+ 
+-  ~FileChooser() override { dialog_->ListenerDestroyed(); }
++  ~FileChooser() override {
++    dialog_->ListenerDestroyed();
++    ReleaseParent();
++  }
+ 
+   void Start(const DialogSettings& settings, bool save) {
+     Dialog::Type type = Dialog::SELECT_OPEN_FILE;
+@@ -62,11 +66,15 @@
+     dialog_->SetPickerOptions(
+         settings.button_label, show_hidden,
+         save && (settings.properties & SAVE_DIALOG_SHOW_OVERWRITE_CONFIRMATION));
+-    auto* parent = settings.force_detached ? nullptr : settings.parent_window;
++    if (!settings.force_detached && settings.parent_window) {
++      parent_ = settings.parent_window->GetWeakPtr();
++      static_cast<electron::NativeWindowViews*>(parent_.get())
++          ->IncrementChildModals();
++    }
+     dialog_->SelectFile(type, base::UTF8ToUTF16(settings.title),
+                         settings.default_path, &filters, 0,
+                         base::FilePath::StringType(),
+-                        parent ? parent->GetNativeWindow() : nullptr, nullptr);
++                        parent_ ? parent_->GetNativeWindow() : nullptr, nullptr);
+   }
+ 
+   void FileSelected(const base::FilePath& path, int, void*) override {
+@@ -80,9 +88,18 @@
+  private:
+   void Finish(Paths paths) {
+     std::unique_ptr<FileChooser> keep_alive(this);
++    ReleaseParent();
+     std::move(completion_).Run(std::move(paths));
+   }
+ 
++  void ReleaseParent() {
++    if (auto parent = std::exchange(parent_, {})) {
++      static_cast<electron::NativeWindowViews*>(parent.get())
++          ->DecrementChildModals();
++    }
++  }
++
++  base::WeakPtr<electron::NativeWindow> parent_;
+   scoped_refptr<Dialog> dialog_;
+   Completion completion_;
+ };

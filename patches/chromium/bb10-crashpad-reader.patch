@@ -1,0 +1,357 @@
+diff --git a/components/crash/core/common/BUILD.gn b/components/crash/core/common/BUILD.gn
+index 2d1f1c39ef..88abbff21b 100644
+--- a/components/crash/core/common/BUILD.gn
++++ b/components/crash/core/common/BUILD.gn
+@@ -27,8 +27,9 @@ group("common") {
+   }
+ }
+ 
+-use_crashpad_annotation = (is_mac || is_ios || is_win || is_android ||
+-                           (is_linux && !is_castos)) && !use_crash_key_stubs
++use_crashpad_annotation =
++    (is_mac || is_ios || is_win || is_android || is_qnx ||
++     (is_linux && !is_castos)) && !use_crash_key_stubs
+ 
+ # Causes both Crashpad and Breakpad crash keys to be used. Both key
+ # implementations will be instantiated and set, doubling the storage
+diff --git a/third_party/crashpad/crashpad/build/crashpad_buildconfig.gni b/third_party/crashpad/crashpad/build/crashpad_buildconfig.gni
+index 4e9091a2c2..fb07b2cded 100644
+--- a/third_party/crashpad/crashpad/build/crashpad_buildconfig.gni
++++ b/third_party/crashpad/crashpad/build/crashpad_buildconfig.gni
+@@ -64,6 +64,7 @@ if (crashpad_is_in_chromium) {
+   crashpad_is_linux = is_linux || is_chromeos
+   crashpad_is_android = is_android
+   crashpad_is_fuchsia = is_fuchsia
++  crashpad_is_qnx = current_os == "qnx"
+ 
+   crashpad_is_posix = is_posix
+ 
+@@ -79,6 +80,7 @@ if (crashpad_is_in_chromium) {
+   crashpad_is_linux = mini_chromium_is_linux
+   crashpad_is_android = mini_chromium_is_android
+   crashpad_is_fuchsia = mini_chromium_is_fuchsia
++  crashpad_is_qnx = current_os == "qnx"
+ 
+   crashpad_is_posix = mini_chromium_is_posix
+ 
+diff --git a/third_party/crashpad/crashpad/client/BUILD.gn b/third_party/crashpad/crashpad/client/BUILD.gn
+index bc67b32f1f..677390f1eb 100644
+--- a/third_party/crashpad/crashpad/client/BUILD.gn
++++ b/third_party/crashpad/crashpad/client/BUILD.gn
+@@ -137,7 +137,8 @@ static_library("common") {
+   if (crashpad_is_win) {
+     sources += [ "crash_report_database_win.cc" ]
+   }
+-  if (crashpad_is_linux || crashpad_is_android || crashpad_is_fuchsia) {
++  if (crashpad_is_linux || crashpad_is_android || crashpad_is_fuchsia ||
++      crashpad_is_qnx) {
+     sources += [
+       "crash_report_database_generic.cc",
+       "crashpad_info_note.S",
+diff --git a/third_party/crashpad/crashpad/client/crashpad_info.cc b/third_party/crashpad/crashpad/client/crashpad_info.cc
+index cd6f234818..47714e2714 100644
+--- a/third_party/crashpad/crashpad/client/crashpad_info.cc
++++ b/third_party/crashpad/crashpad/client/crashpad_info.cc
+@@ -95,7 +95,8 @@ extern "C" int* CRASHPAD_NOTE_REFERENCE;
+ 
+ // static
+ CrashpadInfo* CrashpadInfo::GetCrashpadInfo() {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++#if BUILDFLAG(IS_QNX) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_ANDROID) || \
+     BUILDFLAG(IS_FUCHSIA)
+   // This otherwise-unused reference is used so that any module that
+   // references GetCrashpadInfo() will also include the note in the
+diff --git a/third_party/crashpad/crashpad/snapshot/BUILD.gn b/third_party/crashpad/crashpad/snapshot/BUILD.gn
+index a364f95615..d1df6e710d 100644
+--- a/third_party/crashpad/crashpad/snapshot/BUILD.gn
++++ b/third_party/crashpad/crashpad/snapshot/BUILD.gn
+@@ -19,6 +19,16 @@ if (crashpad_is_in_chromium) {
+   import("//build/config/compiler/compiler.gni")
+ }
+ 
++if (crashpad_is_qnx) {
++  source_set("qnx_process_reader") {
++    sources = [
++      "qnx/process_reader_qnx.cc",
++      "qnx/process_reader_qnx.h",
++    ]
++    public_configs = [ "..:crashpad_config" ]
++  }
++}
++
+ crashpad_static_library("snapshot") {
+   sources = [
+     "annotation_snapshot.cc",
+@@ -244,6 +254,9 @@ crashpad_static_library("snapshot") {
+   public_configs = [ "..:crashpad_config" ]
+ 
+   public_deps = [ ":context" ]
++  if (crashpad_is_qnx) {
++    public_deps += [ ":qnx_process_reader" ]
++  }
+ 
+   deps = [
+     "$mini_chromium_source_parent:base",
+diff --git a/third_party/crashpad/crashpad/snapshot/qnx/process_reader_qnx.h b/third_party/crashpad/crashpad/snapshot/qnx/process_reader_qnx.h
+new file mode 100644
+--- /dev/null
++++ b/third_party/crashpad/crashpad/snapshot/qnx/process_reader_qnx.h
+@@ -0,0 +1,45 @@
++#ifndef CRASHPAD_SNAPSHOT_QNX_PROCESS_READER_QNX_H_
++#define CRASHPAD_SNAPSHOT_QNX_PROCESS_READER_QNX_H_
++
++#include <stdint.h>
++#include <sys/procfs.h>
++#include <sys/types.h>
++
++#include <string>
++#include <vector>
++
++#include "snapshot/cpu_context.h"
++
++namespace crashpad {
++
++// Reads snapshots through the process manager. The caller must stop the
++// target before requesting a coherent snapshot or reading registers.
++// The file offset and selected thread are private to the reader. Calls on
++// the same instance must be serialized.
++class ProcessReaderQnx {
++ public:
++  ProcessReaderQnx() = default;
++  ~ProcessReaderQnx();
++  ProcessReaderQnx(const ProcessReaderQnx&) = delete;
++  ProcessReaderQnx& operator=(const ProcessReaderQnx&) = delete;
++
++  bool Initialize(pid_t pid);
++  const procfs_info& ProcessInfo() const { return info_; }
++  bool MemoryMap(std::vector<procfs_mapinfo>* regions) const;
++  bool Threads(std::vector<procfs_status>* threads) const;
++  std::string MappedFileName(uint64_t address) const;
++  std::string ThreadName(pthread_t thread) const;
++  ssize_t ReadMemoryUpTo(uint64_t address, size_t size, void* buffer) const;
++  bool ReadMemory(uint64_t address, size_t size, void* buffer) const;
++  bool ReadRegisters(pthread_t thread, CPUContextARM* context) const;
++  static CPUContextARM ConvertRegisters(const ARM_CPU_REGISTERS& cpu,
++                                       const ARM_FPU_REGISTERS* fpu);
++
++ private:
++  int fd_ = -1;
++  procfs_info info_{};
++};
++
++}  // namespace crashpad
++
++#endif  // CRASHPAD_SNAPSHOT_QNX_PROCESS_READER_QNX_H_
+diff --git a/third_party/crashpad/crashpad/snapshot/qnx/process_reader_qnx.cc b/third_party/crashpad/crashpad/snapshot/qnx/process_reader_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/third_party/crashpad/crashpad/snapshot/qnx/process_reader_qnx.cc
+@@ -0,0 +1,207 @@
++#include "snapshot/qnx/process_reader_qnx.h"
++
++#include <devctl.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <stddef.h>
++#include <string.h>
++#include <sys/neutrino.h>
++#include <stdio.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <utility>
++
++namespace crashpad {
++namespace {
++
++constexpr uint64_t kAddressSpaceSize = uint64_t{1} << 32;
++
++}  // namespace
++
++ProcessReaderQnx::~ProcessReaderQnx() {
++  if (fd_ >= 0)
++    close(fd_);
++}
++
++bool ProcessReaderQnx::Initialize(pid_t pid) {
++  if (fd_ >= 0 || pid <= 0)
++    return false;
++  char path[64];
++  int length =
++      snprintf(path, sizeof(path), "/proc/%ld/as", static_cast<long>(pid));
++  if (length < 0 || static_cast<size_t>(length) >= sizeof(path))
++    return false;
++  int fd = open(path, O_RDONLY | O_CLOEXEC);
++  if (fd < 0)
++    return false;
++
++  procfs_info info{};
++  if (devctl(fd, DCMD_PROC_INFO, &info, sizeof(info), nullptr) != EOK ||
++      info.pid != pid) {
++    close(fd);
++    return false;
++  }
++  fd_ = fd;
++  info_ = info;
++  return true;
++}
++
++bool ProcessReaderQnx::MemoryMap(std::vector<procfs_mapinfo>* regions) const {
++  for (int attempt = 0; attempt < 4; ++attempt) {
++    int capacity = 0;
++    if (devctl(fd_, DCMD_PROC_MAPINFO, nullptr, 0, &capacity) != EOK ||
++        capacity < 0 ||
++        static_cast<size_t>(capacity) > INT_MAX / sizeof(procfs_mapinfo)) {
++      return false;
++    }
++
++    std::vector<procfs_mapinfo> result(capacity);
++    int count = 0;
++    int error = devctl(fd_, DCMD_PROC_MAPINFO, result.data(),
++                       result.size() * sizeof(procfs_mapinfo), &count);
++    // A live process may map another region between the two queries.
++    if (error == ENOSPC || error == EOVERFLOW || count > capacity)
++      continue;
++    if (error != EOK || count < 0)
++      return false;
++    result.resize(count);
++    *regions = std::move(result);
++    return true;
++  }
++  return false;
++}
++
++bool ProcessReaderQnx::Threads(std::vector<procfs_status>* threads) const {
++  std::vector<procfs_status> result;
++  for (pthread_t next = 1;;) {
++    procfs_status thread{};
++    thread.tid = next;
++    int error = devctl(fd_, DCMD_PROC_TIDSTATUS, &thread, sizeof(thread), nullptr);
++    if (error == ESRCH)
++      break;
++    if (error != EOK || thread.tid < next)
++      return false;
++    result.push_back(thread);
++    if (thread.tid == INT_MAX)
++      break;
++    next = thread.tid + 1;
++  }
++  *threads = std::move(result);
++  return true;
++}
++
++std::string ProcessReaderQnx::MappedFileName(uint64_t address) const {
++  constexpr size_t offset = offsetof(procfs_debuginfo, path);
++  alignas(procfs_debuginfo) char info[offset + PATH_MAX] = {};
++  memcpy(info + offsetof(procfs_debuginfo, vaddr), &address, sizeof(address));
++  if (devctl(fd_, DCMD_PROC_MAPDEBUG, info, sizeof(info), nullptr) != EOK)
++    return {};
++  const char* path = info + offset;
++  const char* end = static_cast<const char*>(memchr(path, '\0', PATH_MAX));
++  return end ? std::string(path, end) : std::string();
++}
++
++std::string ProcessReaderQnx::ThreadName(pthread_t thread) const {
++  procfs_threadctl control{};
++  control.tid = static_cast<uint32_t>(thread);
++  control.cmd = _NTO_TCTL_NAME;
++  constexpr size_t offset = offsetof(_thread_name, name_buf);
++  constexpr int length = _NTO_THREAD_NAME_MAX + 1;
++  static_assert(offset + length <= sizeof(control.data));
++  _thread_name request{};
++  request.new_name_len = -1;
++  request.name_buf_len = length;
++  memcpy(control.data, &request, offset);
++  if (devctl(fd_, DCMD_PROC_THREADCTL, &control, sizeof(control), nullptr) != EOK)
++    return {};
++  const char* name = control.data + offset;
++  const char* end = static_cast<const char*>(memchr(name, '\0', length));
++  return std::string(name, end ? end : name + length);
++}
++
++ssize_t ProcessReaderQnx::ReadMemoryUpTo(uint64_t address,
++                                        size_t size,
++                                        void* buffer) const {
++  if (fd_ < 0 || address >= kAddressSpaceSize)
++    return -1;
++
++  off64_t offset;
++  do {
++    offset = lseek64(fd_, static_cast<off64_t>(address), SEEK_SET);
++  } while (offset < 0 && errno == EINTR);
++  if (offset != static_cast<off64_t>(address))
++    return -1;
++
++  const uint64_t available = kAddressSpaceSize - address;
++  const size_t count = static_cast<size_t>(std::min(
++      {static_cast<uint64_t>(size), available, static_cast<uint64_t>(SSIZE_MAX)}));
++  ssize_t read_count;
++  do {
++    read_count = read(fd_, buffer, count);
++  } while (read_count < 0 && errno == EINTR);
++  return read_count;
++}
++
++bool ProcessReaderQnx::ReadMemory(uint64_t address,
++                                  size_t size,
++                                  void* buffer) const {
++  if (fd_ < 0 || address >= kAddressSpaceSize ||
++      size > kAddressSpaceSize - address) {
++    return false;
++  }
++  auto* bytes = static_cast<uint8_t*>(buffer);
++  while (size != 0) {
++    const ssize_t count = ReadMemoryUpTo(address, size, bytes);
++    if (count <= 0)
++      return false;
++    address += static_cast<uint64_t>(count);
++    bytes += count;
++    size -= static_cast<size_t>(count);
++  }
++  return true;
++}
++
++bool ProcessReaderQnx::ReadRegisters(pthread_t thread,
++                                     CPUContextARM* context) const {
++  if (devctl(fd_, DCMD_PROC_CURTHREAD, &thread, sizeof(thread), nullptr) != EOK)
++    return false;
++  procfs_greg regs{};
++  int size = 0;
++  if (devctl(fd_, DCMD_PROC_GETGREG, &regs, sizeof(regs), &size) != EOK ||
++      size < static_cast<int>(sizeof(regs.arm))) {
++    return false;
++  }
++  procfs_fpreg fpregs{};
++  const auto& vfp = fpregs.arm.un.vfp;
++  size = 0;
++  // A thread that has never used the FPU can lack floating-point state.
++  const bool have_vfp =
++      devctl(fd_, DCMD_PROC_GETFPREG, &fpregs, sizeof(fpregs), &size) == EOK &&
++      size >= static_cast<int>(sizeof(vfp.reg) + sizeof(vfp.fpscr));
++  *context = ConvertRegisters(regs.arm, have_vfp ? &fpregs.arm : nullptr);
++  return true;
++}
++
++CPUContextARM ProcessReaderQnx::ConvertRegisters(
++    const ARM_CPU_REGISTERS& cpu,
++    const ARM_FPU_REGISTERS* fpu) {
++  CPUContextARM result{};
++  std::copy_n(cpu.gpr, ARM_REG_FP, result.regs);
++  result.fp = cpu.gpr[ARM_REG_FP];
++  result.ip = cpu.gpr[ARM_REG_IP];
++  result.sp = cpu.gpr[ARM_REG_SP];
++  result.lr = cpu.gpr[ARM_REG_LR];
++  result.pc = cpu.gpr[ARM_REG_PC];
++  result.cpsr = cpu.spsr;
++  if (fpu) {
++    const auto& vfp = fpu->un.vfp;
++    std::copy_n(vfp.reg.v3.D, 32, result.vfp_regs.vfp);
++    result.vfp_regs.fpscr = vfp.fpscr;
++    result.have_vfp_regs = true;
++  }
++  return result;
++}
++
++}  // namespace crashpad

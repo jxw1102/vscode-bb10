@@ -1,0 +1,47 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -549,6 +549,7 @@
+       "shell/browser/ui/file_dialog_qnx.cc",
+       "shell/browser/ui/message_box_qnx.cc",
+       "shell/common/application_info_qnx.cc",
++      "shell/common/language_util_qnx.cc",
+       "shell/common/platform_util_qnx.cc",
+     ]
+   }
+diff --git a/shell/common/language_util_qnx.cc b/shell/common/language_util_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/common/language_util_qnx.cc
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Electron Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/common/language_util.h"
++
++#include <bps/bps.h>
++#include <bps/locale.h>
++
++#include "base/i18n/rtl.h"
++
++namespace electron {
++
++std::vector<std::string> GetPreferredLanguages() {
++  std::string locale;
++  if (bps_initialize() == BPS_SUCCESS) {
++    char* device_locale = nullptr;
++    if (locale_get_locale(&device_locale) == BPS_SUCCESS && device_locale) {
++      locale = device_locale;
++      bps_free(device_locale);
++    }
++    bps_shutdown();
++  }
++  if (locale.empty())
++    locale = base::i18n::GetConfiguredLocale();
++  if (locale.empty() || locale == "C" || locale == "POSIX")
++    return {};
++  return {base::i18n::GetCanonicalLocale(locale)};
++}
++
++}  // namespace electron

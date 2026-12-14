@@ -1,0 +1,31 @@
+diff --git a/src/vs/platform/keyboardLayout/common/keyboardLayoutService.ts b/src/vs/platform/keyboardLayout/common/keyboardLayoutService.ts
+index 640cc96..686e2c0 100644
+--- a/src/vs/platform/keyboardLayout/common/keyboardLayoutService.ts
++++ b/src/vs/platform/keyboardLayout/common/keyboardLayoutService.ts
+@@ -7,7 +7,7 @@ import { Event } from 'vs/base/common/event';
+ import { IKeyboardLayoutInfo, IKeyboardMapping } from 'vs/platform/keyboardLayout/common/keyboardLayout';
+ 
+ export interface IKeyboardLayoutData {
+-	keyboardLayoutInfo: IKeyboardLayoutInfo;
++	keyboardLayoutInfo: IKeyboardLayoutInfo | null;
+ 	keyboardMapping: IKeyboardMapping;
+ }
+ 
+diff --git a/src/vs/platform/keyboardLayout/electron-main/keyboardLayoutMainService.ts b/src/vs/platform/keyboardLayout/electron-main/keyboardLayoutMainService.ts
+index 1d17e4c..b90ac9a 100644
+--- a/src/vs/platform/keyboardLayout/electron-main/keyboardLayoutMainService.ts
++++ b/src/vs/platform/keyboardLayout/electron-main/keyboardLayoutMainService.ts
+@@ -46,6 +46,13 @@ export class KeyboardLayoutMainService extends Disposable implements INativeKeyb
+ 	}
+ 
+ 	private async _doInitialize(): Promise<void> {
++		if (platform.isQNX) {
++			// Screen supplies the key symbols on each event. Use the event mapper
++			// while a BB10 layout provider for native-keymap is unavailable.
++			this._keyboardLayoutData = { keyboardLayoutInfo: null, keyboardMapping: {} };
++			return;
++		}
++
+ 		const nativeKeymapMod = await import('native-keymap');
+ 
+ 		this._keyboardLayoutData = readKeyboardLayoutData(nativeKeymapMod);

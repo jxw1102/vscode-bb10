@@ -1,0 +1,87 @@
+diff --git a/content/public/browser/mhtml_generation_result.h b/content/public/browser/mhtml_generation_result.h
+index 0186f44355..913bba320d 100644
+--- a/content/public/browser/mhtml_generation_result.h
++++ b/content/public/browser/mhtml_generation_result.h
+@@ -5,6 +5,8 @@
+ #ifndef CONTENT_PUBLIC_BROWSER_MHTML_GENERATION_RESULT_H_
+ #define CONTENT_PUBLIC_BROWSER_MHTML_GENERATION_RESULT_H_
+ 
++#include <stdint.h>
++
+ #include <string>
+ 
+ #include "base/functional/callback_forward.h"
+diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
+index cd845d81fd..d61218de84 100644
+--- a/content/renderer/render_thread_impl.cc
++++ b/content/renderer/render_thread_impl.cc
+@@ -177,7 +177,7 @@
+ #include "v8/include/v8-extension.h"
+ 
+ #if BUILDFLAG(IS_QNX)
+-#include <link.h>
++#include <sys/link.h>
+ 
+ #include "third_party/blink/public/web/web_heap.h"
+ #include "v8/include/v8-callbacks.h"
+@@ -344,9 +344,12 @@ static void QnxSampleHeapMB(size_t* used_mb, size_t* total_mb) {
+ // launch; the crash handler can't dladdr it (dladdr faults once the heap is
+ // bad), so this boot-time map is the only reliable way to turn a raw crash pc
+ // into lib+offset offline.
+-static int QnxLibmapCallback(const struct dl_phdr_info* info,
++static int QnxLibmapCallback(const struct dl_phdr_info* opaque,
+                              size_t /*size*/,
+                              void* /*data*/) {
++  // The SDK prototype refers to a global forward declaration, while the
++  // definition of the loader's record is in the SDK C library namespace.
++  const auto* info = reinterpret_cast<const _CSTD dl_phdr_info*>(opaque);
+   unsigned lo = 0xffffffffu, hi = 0;
+   for (int i = 0; i < info->dlpi_phnum; ++i) {
+     const auto& ph = info->dlpi_phdr[i];
+diff --git a/third_party/blink/public/common/page_state/page_state.h b/third_party/blink/public/common/page_state/page_state.h
+index b90061b6da..2bfc00602b 100644
+--- a/third_party/blink/public/common/page_state/page_state.h
++++ b/third_party/blink/public/common/page_state/page_state.h
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_PAGE_STATE_PAGE_STATE_H_
+ #define THIRD_PARTY_BLINK_PUBLIC_COMMON_PAGE_STATE_PAGE_STATE_H_
+ 
++#include <stdint.h>
++
+ #include <string>
+ #include <vector>
+ 
+diff --git a/third_party/blink/public/common/service_worker/service_worker_router_rule.h b/third_party/blink/public/common/service_worker/service_worker_router_rule.h
+index 6cad2e15ae..d2e57eca33 100644
+--- a/third_party/blink/public/common/service_worker/service_worker_router_rule.h
++++ b/third_party/blink/public/common/service_worker/service_worker_router_rule.h
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_PUBLIC_COMMON_SERVICE_WORKER_SERVICE_WORKER_ROUTER_RULE_H_
+ #define THIRD_PARTY_BLINK_PUBLIC_COMMON_SERVICE_WORKER_SERVICE_WORKER_ROUTER_RULE_H_
+ 
++#include <stdint.h>
++
+ #include <vector>
+ 
+ #include "third_party/abseil-cpp/absl/types/optional.h"
+diff --git a/third_party/blink/renderer/core/layout/ng/physical_fragment_rare_data.h b/third_party/blink/renderer/core/layout/ng/physical_fragment_rare_data.h
+index c03a841af5..09c7f5abdb 100644
+--- a/third_party/blink/renderer/core/layout/ng/physical_fragment_rare_data.h
++++ b/third_party/blink/renderer/core/layout/ng/physical_fragment_rare_data.h
+@@ -7,6 +7,7 @@
+ 
+ #include <climits>
+ 
++#include "third_party/abseil-cpp/absl/numeric/bits.h"
+ #include "third_party/blink/renderer/core/layout/geometry/logical_rect.h"
+ #include "third_party/blink/renderer/core/layout/table/table_fragment_data.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+@@ -113,7 +114,7 @@ class PhysicalFragmentRareData
+ 
+   ALWAYS_INLINE wtf_size_t GetFieldIndex(FieldId field_id) const {
+     DCHECK(bit_field_ & FieldIdBit(field_id));
+-    return std::popcount(bit_field_ & FieldIdLowerMask(field_id));
++    return absl::popcount(bit_field_ & FieldIdLowerMask(field_id));
+   }
+ 
+   ALWAYS_INLINE const RareField* GetField(FieldId field_id) const {

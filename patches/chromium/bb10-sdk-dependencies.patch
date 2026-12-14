@@ -1,0 +1,26 @@
+diff --git a/build/toolchain/gcc_toolchain.gni b/build/toolchain/gcc_toolchain.gni
+index 638d8a7abb..e354269e40 100644
+--- a/build/toolchain/gcc_toolchain.gni
++++ b/build/toolchain/gcc_toolchain.gni
+@@ -364,7 +364,8 @@ template("single_gcc_toolchain") {
+       extra_ldflags = ""
+     }
+ 
+-    if (system_headers_in_deps) {
++    if (system_headers_in_deps ||
++        (defined(invoker.track_system_headers) && invoker.track_system_headers)) {
+       md = "-MD"
+     } else {
+       md = "-MMD"
+diff --git a/build/toolchain/qnx/BUILD.gn b/build/toolchain/qnx/BUILD.gn
+--- a/build/toolchain/qnx/BUILD.gn
++++ b/build/toolchain/qnx/BUILD.gn
+@@ -9,6 +9,8 @@ import("//build/toolchain/gcc_toolchain.gni")
+ # QNX ARM toolchain (Passport / Snapdragon 801)
+ # Clang 17 compiles, GCC 9.3 links
+ gcc_toolchain("qnx_arm") {
++  # Include the BB10 SDK overlay in Ninja's header dependencies.
++  track_system_headers = true
+   # Clang 17 as the cross-compiler
+   cc = "/usr/bin/clang-17"
+   cxx = "/usr/bin/clang++-17"

@@ -1,0 +1,286 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -541,6 +541,8 @@
+     libs += [ "bps" ]
+     sources += [
+       "shell/browser/browser_qnx.cc",
++      "shell/browser/relauncher_qnx.cc",
++      "shell/browser/relauncher_qnx.h",
+       "shell/browser/notifications/notification_presenter_qnx.cc",
+       "shell/browser/notifications/notification_presenter_qnx.h",
+       "shell/browser/ui/file_dialog_qnx.cc",
+diff --git a/shell/browser/relauncher.h b/shell/browser/relauncher.h
+--- a/shell/browser/relauncher.h
++++ b/shell/browser/relauncher.h
+@@ -107,7 +107,11 @@
+ // If anything fails, this logs a message and returns immediately. In those
+ // situations, it can be assumed that something went wrong with the parent
+ // process and the best recovery approach is to attempt relaunch anyway.
++#if BUILDFLAG(IS_QNX)
++bool RelauncherSynchronizeWithParent();
++#else
+ void RelauncherSynchronizeWithParent();
++#endif
+ 
+ int LaunchProgram(const StringVector& relauncher_args,
+                   const StringVector& argv);
+diff --git a/shell/browser/relauncher.cc b/shell/browser/relauncher.cc
+--- a/shell/browser/relauncher.cc
++++ b/shell/browser/relauncher.cc
+@@ -11,6 +11,7 @@
+ #endif
+ 
+ #include "base/files/file_util.h"
++#include "base/files/scoped_file.h"
+ #include "base/logging.h"
+ #include "base/path_service.h"
+ #include "base/process/launch.h"
+@@ -21,6 +22,12 @@
+ 
+ #if BUILDFLAG(IS_POSIX)
+ #include "base/posix/eintr_wrapper.h"
++#endif
++
++#if BUILDFLAG(IS_QNX)
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "shell/browser/relauncher_qnx.h"
+ #endif
+ 
+ namespace relauncher {
+@@ -56,6 +63,11 @@
+ bool RelaunchAppWithHelper(const base::FilePath& helper,
+                            const StringVector& relauncher_args,
+                            const StringVector& argv) {
++#if BUILDFLAG(IS_QNX)
++  if (argv.empty() || argv.front().empty())
++    return false;
++#endif
++
+   StringVector relaunch_argv;
+   relaunch_argv.push_back(helper.value());
+   relaunch_argv.push_back(internal::kRelauncherTypeArg);
+@@ -74,10 +86,17 @@
+ 
+ #if BUILDFLAG(IS_POSIX)
+   int pipe_fds[2];
++#if BUILDFLAG(IS_QNX)
++  if (HANDLE_EINTR(socketpair(AF_UNIX, SOCK_STREAM, 0, pipe_fds)) != 0) {
++    PLOG(ERROR) << "socketpair";
++    return false;
++  }
++#else
+   if (HANDLE_EINTR(pipe(pipe_fds)) != 0) {
+     PLOG(ERROR) << "pipe";
+     return false;
+   }
++#endif
+ 
+   // The parent process will only use pipe_read_fd as the read side of the
+   // pipe. It can close the write side as soon as the relauncher process has
+@@ -87,6 +106,13 @@
+   // will be remapped to kRelauncherSyncFD by fd_map.
+   base::ScopedFD pipe_read_fd(pipe_fds[0]);
+   base::ScopedFD pipe_write_fd(pipe_fds[1]);
++#if BUILDFLAG(IS_QNX)
++  if (!base::SetCloseOnExec(pipe_read_fd.get()) ||
++      !base::SetCloseOnExec(pipe_write_fd.get())) {
++    PLOG(ERROR) << "Set close-on-exec on relaunch socket";
++    return false;
++  }
++#endif
+ 
+   // Make sure kRelauncherSyncFD is a safe value. base::LaunchProcess will
+   // preserve these three FDs in forked processes, so kRelauncherSyncFD should
+@@ -97,12 +123,16 @@
+                 "kRelauncherSyncFD must not conflict with stdio fds");
+ #endif
+ 
++#if BUILDFLAG(IS_QNX)
++  base::Process process =
++      internal::QnxLaunchRelauncher(relaunch_argv, pipe_write_fd.get());
++#elif BUILDFLAG(IS_POSIX)
+   base::LaunchOptions options;
+-#if BUILDFLAG(IS_POSIX)
+   options.fds_to_remap.emplace_back(pipe_write_fd.get(),
+                                     internal::kRelauncherSyncFD);
+   base::Process process = base::LaunchProcess(relaunch_argv, options);
+ #elif BUILDFLAG(IS_WIN)
++  base::LaunchOptions options;
+   base::Process process = base::LaunchProcess(
+       internal::ArgvToCommandLineString(relaunch_argv), options);
+ #endif
+@@ -122,6 +152,17 @@
+     WaitForSingleObject(wait_event, 1000);
+     CloseHandle(wait_event);
+   }
++#elif BUILDFLAG(IS_QNX)
++  pipe_write_fd.reset();
++  if (!internal::QnxConfirmRelaunch(pipe_read_fd.get(), 10000)) {
++    LOG(ERROR) << "BB10 relaunch helper failed to confirm readiness";
++    return false;
++  }
++  // Release the helper only when the kernel closes the browser's socket.
++  static base::NoDestructor<base::Lock> lock;
++  static base::NoDestructor<std::vector<base::ScopedFD>> browser_lifetime_sockets;
++  base::AutoLock guard(*lock);
++  browser_lifetime_sockets->push_back(std::move(pipe_read_fd));
+ #elif BUILDFLAG(IS_POSIX)
+   pipe_write_fd.reset();  // close(pipe_fds[1]);
+ 
+@@ -152,7 +193,9 @@
+     return 1;
+   }
+ 
++#if !BUILDFLAG(IS_QNX)
+   internal::RelauncherSynchronizeWithParent();
++#endif
+ 
+   // Figure out what to execute, what arguments to pass it, and whether to
+   // start it in the background.
+@@ -178,6 +221,10 @@
+     return 1;
+   }
+ 
++#if BUILDFLAG(IS_QNX)
++  if (!internal::RelauncherSynchronizeWithParent())
++    return 1;
++#endif
+   if (internal::LaunchProgram(relauncher_args, launch_argv) != 0) {
+     LOG(ERROR) << "failed to launch program";
+     return 1;
+diff --git a/shell/browser/relauncher_qnx.h b/shell/browser/relauncher_qnx.h
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/relauncher_qnx.h
+@@ -0,0 +1,44 @@
++// Copyright 2026 The Electron Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#ifndef ELECTRON_SHELL_BROWSER_RELAUNCHER_QNX_H_
++#define ELECTRON_SHELL_BROWSER_RELAUNCHER_QNX_H_
++
++#include <poll.h>
++#include <sys/socket.h>
++
++#include "base/posix/eintr_wrapper.h"
++#include "base/process/process.h"
++#include "shell/browser/relauncher.h"
++
++namespace relauncher::internal {
++
++base::Process QnxLaunchRelauncher(const StringVector& argv, int socket);
++
++inline bool QnxConfirmRelaunch(int socket, int timeout_ms) {
++  struct pollfd ready = {socket, POLLIN, 0};
++  if (HANDLE_EINTR(poll(&ready, 1, timeout_ms)) != 1 ||
++      !(ready.revents & POLLIN)) {
++    return false;
++  }
++  char reply = 0;
++  if (HANDLE_EINTR(recv(socket, &reply, 1, 0)) != 1 || reply != 'R')
++    return false;
++  return HANDLE_EINTR(send(socket, "C", 1, MSG_NOSIGNAL)) == 1;
++}
++
++inline bool QnxWaitForRelaunch(int socket) {
++  if (HANDLE_EINTR(send(socket, "R", 1, MSG_NOSIGNAL)) != 1)
++    return false;
++  char command = 0;
++  if (HANDLE_EINTR(recv(socket, &command, 1, 0)) != 1 || command != 'C')
++    return false;
++  // A committed request is released by EOF from the original browser when
++  // the kernel closes its end of the connection during process teardown.
++  return HANDLE_EINTR(recv(socket, &command, 1, 0)) == 0;
++}
++
++}  // namespace relauncher::internal
++
++#endif  // ELECTRON_SHELL_BROWSER_RELAUNCHER_QNX_H_
+diff --git a/shell/browser/relauncher_qnx.cc b/shell/browser/relauncher_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/relauncher_qnx.cc
+@@ -0,0 +1,80 @@
++// Copyright 2026 The Electron Authors
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/relauncher.h"
++
++#include <fcntl.h>
++#include <spawn.h>
++#include <unistd.h>
++
++#include <array>
++#include <vector>
++
++#include "base/files/scoped_file.h"
++#include "base/logging.h"
++#include "shell/browser/relauncher_qnx.h"
++
++namespace relauncher::internal {
++
++namespace {
++
++base::Process LaunchOnQnx(const StringVector& argv, int sync_socket) {
++  if (argv.empty() || argv.front().empty())
++    return base::Process();
++
++  base::ScopedFD devnull(HANDLE_EINTR(open("/dev/null", O_RDWR | O_CLOEXEC)));
++  if (!devnull.is_valid()) {
++    PLOG(ERROR) << "Open /dev/null for relaunch";
++    return base::Process();
++  }
++
++  constexpr size_t kDescriptorCount = STDERR_FILENO + 2;
++  std::array<int, kDescriptorCount> descriptors{
++      devnull.get(), devnull.get(), devnull.get(), SPAWN_FDCLOSED};
++  if (sync_socket >= 0) {
++    for (int fd : {STDOUT_FILENO, STDERR_FILENO}) {
++      if (fcntl(fd, F_GETFD) != -1)
++        descriptors[fd] = fd;
++    }
++    descriptors[kRelauncherSyncFD] = sync_socket;
++  }
++
++  std::vector<char*> arguments;
++  arguments.reserve(argv.size() + 1);
++  for (const auto& argument : argv)
++    arguments.push_back(const_cast<char*>(argument.c_str()));
++  arguments.push_back(nullptr);
++
++  struct inheritance attributes = {};
++  attributes.flags = SPAWN_SETGROUP | SPAWN_NOZOMBIE;
++  attributes.pgroup = SPAWN_NEWPGROUP;
++  const pid_t pid = spawnp(arguments.front(), static_cast<int>(descriptors.size()),
++                           descriptors.data(), &attributes, arguments.data(), nullptr);
++  if (pid == -1) {
++    PLOG(ERROR) << "Spawn BB10 relaunch process";
++    return base::Process();
++  }
++  return base::Process(pid);
++}
++
++}  // namespace
++
++base::Process QnxLaunchRelauncher(const StringVector& argv, int socket) {
++  return LaunchOnQnx(argv, socket);
++}
++
++bool RelauncherSynchronizeWithParent() {
++  base::ScopedFD socket(kRelauncherSyncFD);
++  if (!QnxWaitForRelaunch(socket.get())) {
++    LOG(ERROR) << "BB10 relaunch did not receive a committed shutdown";
++    return false;
++  }
++  return true;
++}
++
++int LaunchProgram(const StringVector&, const StringVector& argv) {
++  return LaunchOnQnx(argv, -1).IsValid() ? 0 : 1;
++}
++
++}  // namespace relauncher::internal

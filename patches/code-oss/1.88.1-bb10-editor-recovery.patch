@@ -1,0 +1,57 @@
+diff --git a/src/vs/editor/common/model/bracketPairsTextModelPart/bracketPairsTree/bracketPairsTree.ts b/src/vs/editor/common/model/bracketPairsTextModelPart/bracketPairsTree/bracketPairsTree.ts
+index acb25d8..f8392f7 100644
+--- a/src/vs/editor/common/model/bracketPairsTextModelPart/bracketPairsTree/bracketPairsTree.ts
++++ b/src/vs/editor/common/model/bracketPairsTextModelPart/bracketPairsTree/bracketPairsTree.ts
+@@ -140,8 +140,16 @@ export class BracketPairsTree extends Disposable {
+ 		const isPure = false;
+ 		const previousAstClone = isPure ? previousAst?.deepClone() : previousAst;
+ 		const tokenizer = new TextBufferTokenizer(this.textModel, this.brackets);
+-		const result = parseDocument(tokenizer, edits, previousAstClone, immutable);
+-		return result;
++		try {
++			return parseDocument(tokenizer, edits, previousAstClone, immutable);
++		} catch (error) {
++			if (!previousAstClone || !(error instanceof Error) || error.name !== 'BracketCacheOffsetError') {
++				throw error;
++			}
++			// A failed incremental parse can consume tokens and mutate cached nodes.
++			// Rebuild from the current model with a fresh tokenizer, once.
++			return parseDocument(new TextBufferTokenizer(this.textModel, this.brackets), [], undefined, immutable);
++		}
+ 	}
+ 
+ 	public getBracketsInRange(range: Range, onlyColorizedBrackets: boolean): CallbackIterable<BracketInfo> {
+diff --git a/src/vs/editor/common/model/bracketPairsTextModelPart/bracketPairsTree/nodeReader.ts b/src/vs/editor/common/model/bracketPairsTextModelPart/bracketPairsTree/nodeReader.ts
+index 4d15eb5..c5655d5 100644
+--- a/src/vs/editor/common/model/bracketPairsTextModelPart/bracketPairsTree/nodeReader.ts
++++ b/src/vs/editor/common/model/bracketPairsTextModelPart/bracketPairsTree/nodeReader.ts
+@@ -28,7 +28,7 @@ export class NodeReader {
+ 	*/
+ 	readLongestNodeAt(offset: Length, predicate: (node: AstNode) => boolean): AstNode | undefined {
+ 		if (lengthLessThan(offset, this.lastOffset)) {
+-			throw new Error('Invalid offset');
++			throw Object.assign(new Error('Invalid offset'), { name: 'BracketCacheOffsetError' });
+ 		}
+ 		this.lastOffset = offset;
+ 
+diff --git a/src/vs/platform/languagePacks/node/languagePacks.ts b/src/vs/platform/languagePacks/node/languagePacks.ts
+index 3a7df77..2d2b71d 100644
+--- a/src/vs/platform/languagePacks/node/languagePacks.ts
++++ b/src/vs/platform/languagePacks/node/languagePacks.ts
+@@ -194,7 +194,15 @@ class LanguagePacksCache extends Disposable {
+ 					this.initializedCache = true;
+ 					const raw = JSON.stringify(this.languagePacks);
+ 					this.logService.debug('Writing language packs', raw);
+-					return Promises.writeFile(this.languagePacksFilePath, raw);
++					// The shared process can read the cache concurrently during startup.
++					const target = this.languagePacksFilePath;
++					const temp = target + '.' + process.pid + '.tmp';
++					return Promises.writeFile(temp, raw)
++						.then(() => Promises.rename(temp, target))
++						.catch(async error => {
++							await Promises.unlink(temp).catch(() => undefined);
++							throw error;
++						});
+ 				})
+ 				.then(() => result, error => this.logService.error(error));
+ 		});

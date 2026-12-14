@@ -1,0 +1,16 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 01159bc..9a24ed6 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -6259,6 +6277,11 @@ v8_component("v8_libbase") {
+       "dl",
+       "rt",
+     ]
++  } else if (is_qnx) {
++    sources += [
++      "src/base/debug/stack_trace_posix.cc",
++      "src/base/platform/platform-qnx.cc",
++    ]
+   } else if (current_os == "aix") {
+     sources += [
+       "src/base/debug/stack_trace_posix.cc",

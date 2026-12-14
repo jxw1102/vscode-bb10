@@ -1,0 +1,172 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 4622fb0..2ee71dc 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -541,6 +541,9 @@ source_set("electron_lib") {
+   if (is_linux) {
+     sources += filenames.lib_sources_linux
+   }
++  if (is_qnx) {
++    sources += [ "shell/common/node_bindings_qnx.cc" ]
++  }
+   if (!is_mac) {
+     sources += filenames.lib_sources_views
+   }
+@@ -1181,7 +1184,7 @@ if (is_mac) {
+     output_name = electron_project_name
+     if (is_win) {
+       sources = [ "shell/app/electron_main_win.cc" ]
+-    } else if (is_linux) {
++    } else if (is_linux || is_qnx) {
+       sources = [
+         "shell/app/electron_main_linux.cc",
+         "shell/app/uv_stdio_fix.cc",
+@@ -1274,10 +1277,12 @@ if (is_mac) {
+         "build/electron.def",
+       ]
+     }
+-    if (is_linux) {
+-      ldflags = [
+-        "-pie",
+-
++    if (is_linux || is_qnx) {
++      ldflags = []
++      if (is_linux) {
++        ldflags += [ "-pie" ]
++      }
++      ldflags += [
+         # Required for exporting all symbols of libuv.
+         "-Wl,--whole-archive",
+         "obj/third_party/electron_node/deps/uv/libuv.a",
+diff --git a/shell/app/electron_main_delegate.cc b/shell/app/electron_main_delegate.cc
+index ad771f2..4ee910b 100644
+--- a/shell/app/electron_main_delegate.cc
++++ b/shell/app/electron_main_delegate.cc
+@@ -142,7 +142,9 @@ bool ElectronPathProvider(int key, base::FilePath* result) {
+       // By default and for backward, equivalent to DIR_USER_DATA.
+       return base::PathService::Get(chrome::DIR_USER_DATA, result);
+     case DIR_USER_CACHE: {
+-#if BUILDFLAG(IS_POSIX)
++#if BUILDFLAG(IS_QNX)
++      int parent_key = DIR_APP_DATA;
++#elif BUILDFLAG(IS_POSIX)
+       int parent_key = base::DIR_CACHE;
+ #else
+       // On Windows, there's no OS-level centralized location for caches, so
+@@ -163,6 +165,12 @@ bool ElectronPathProvider(int key, base::FilePath* result) {
+           env.get(), base::nix::kXdgConfigHomeEnvVar, base::nix::kDotConfigDir);
+       break;
+     }
++#elif BUILDFLAG(IS_QNX)
++    case DIR_APP_DATA:
++      if (!base::PathService::Get(base::DIR_HOME, &cur))
++        return false;
++      cur = cur.Append(FILE_PATH_LITERAL(".config"));
++      break;
+ #endif
+ #if BUILDFLAG(IS_WIN)
+     case DIR_RECENT:
+diff --git a/shell/common/node_bindings.cc b/shell/common/node_bindings.cc
+index 9a8a79f..e70ee15 100644
+--- a/shell/common/node_bindings.cc
++++ b/shell/common/node_bindings.cc
+@@ -883,6 +883,10 @@ void NodeBindings::UvRunOnce() {
+   if (r == 0)
+     base::RunLoop().QuitWhenIdle();  // Quit from uv.
+ 
++#if BUILDFLAG(IS_QNX)
++  SnapshotQnxPollState();
++#endif
++
+   // Tell the worker thread to continue polling.
+   uv_sem_post(&embed_sem_);
+ }
+diff --git a/shell/common/node_bindings.h b/shell/common/node_bindings.h
+index cd476c4..64d63e9 100644
+--- a/shell/common/node_bindings.h
++++ b/shell/common/node_bindings.h
+@@ -5,6 +5,7 @@
+ #ifndef ELECTRON_SHELL_COMMON_NODE_BINDINGS_H_
+ #define ELECTRON_SHELL_COMMON_NODE_BINDINGS_H_
+ 
++#include <atomic>
+ #include <memory>
+ #include <string>
+ #include <type_traits>
+@@ -15,6 +16,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ptr_exclusion.h"
+ #include "base/memory/weak_ptr.h"
++#include "build/build_config.h"
+ #include "gin/public/context_holder.h"
+ #include "gin/public/gin_embedders.h"
+ #include "shell/common/node_includes.h"
+@@ -22,6 +24,10 @@
+ #include "uv.h"  // NOLINT(build/include_directory)
+ #include "v8/include/v8.h"
+ 
++#if BUILDFLAG(IS_QNX)
++#include <poll.h>
++#endif
++
+ namespace base {
+ class SingleThreadTaskRunner;
+ }
+@@ -146,7 +152,11 @@ class NodeBindings {
+   explicit NodeBindings(BrowserEnvironment browser_env);
+ 
+   // Called to poll events in new thread.
++#if BUILDFLAG(IS_QNX)
++  void PollEvents();
++#else
+   virtual void PollEvents() = 0;
++#endif
+ 
+   // Make the main thread run libuv loop.
+   void WakeupMainThread();
+@@ -199,7 +209,13 @@ class NodeBindings {
+   bool app_code_loaded_ = false;
+ 
+   // Whether the libuv loop has ended.
+-  bool embed_closed_ = false;
++  std::atomic<bool> embed_closed_{false};
++
++#if BUILDFLAG(IS_QNX)
++  void SnapshotQnxPollState();
++  std::vector<pollfd> qnx_poll_fds_;
++  int qnx_poll_timeout_ = 0;
++#endif
+ 
+   // Dummy handle to make uv's loop not quit.
+   UvHandle<uv_async_t> dummy_uv_handle_;
+diff --git a/shell/common/node_bindings_qnx.cc b/shell/common/node_bindings_qnx.cc
+new file mode 100644
+index 0000000..6c1908d
+--- /dev/null
++++ b/shell/common/node_bindings_qnx.cc
+@@ -0,0 +1,25 @@
++#include "shell/common/node_bindings.h"
++
++namespace electron {
++
++NodeBindings* NodeBindings::Create(BrowserEnvironment browser_env) {
++  return new NodeBindings(browser_env);
++}
++
++void NodeBindings::SnapshotQnxPollState() {
++  uv_loop_t* loop = uv_loop();
++  // Chromium can run other tasks while the embed thread waits. Give the
++  // embed thread a snapshot and leave libuv's live watcher array on its owner.
++  qnx_poll_fds_.clear();
++  if (loop->poll_fds_used) {
++    qnx_poll_fds_.assign(loop->poll_fds,
++                         loop->poll_fds + loop->poll_fds_used);
++  }
++  qnx_poll_timeout_ = uv_backend_timeout(loop);
++}
++
++void NodeBindings::PollEvents() {
++  poll(qnx_poll_fds_.data(), qnx_poll_fds_.size(), qnx_poll_timeout_);
++}
++
++}  // namespace electron

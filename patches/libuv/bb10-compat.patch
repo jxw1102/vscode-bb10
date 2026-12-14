@@ -1,0 +1,171 @@
+diff --git a/include/uv/errno.h b/include/uv/errno.h
+index 71906b3..df80743 100644
+--- a/include/uv/errno.h
++++ b/include/uv/errno.h
+@@ -86,7 +86,9 @@
+ # define UV__EAGAIN (-4088)
+ #endif
+ 
+-#if defined(EALREADY) && !defined(_WIN32)
++/* The BB10 headers alias EALREADY to EBUSY. Keep libuv errors distinct. */
++#if defined(EALREADY) && !defined(_WIN32) && \
++    (!defined(__QNXNTO__) || EALREADY != EBUSY)
+ # define UV__EALREADY UV__ERR(EALREADY)
+ #else
+ # define UV__EALREADY (-4084)
+diff --git a/src/unix/core.c b/src/unix/core.c
+index 54c769f..ce429f4 100644
+--- a/src/unix/core.c
++++ b/src/unix/core.c
+@@ -39,10 +39,10 @@
+ #include <arpa/inet.h>
+ #include <limits.h> /* INT_MAX, PATH_MAX, IOV_MAX */
+ #include <sys/uio.h> /* writev */
++#include <sys/time.h> /* struct timeval for QNX sys/resource.h */
+ #include <sys/resource.h> /* getrusage */
+ #include <pwd.h>
+ #include <sys/utsname.h>
+-#include <sys/time.h>
+ 
+ #ifdef __sun
+ # include <sys/filio.h>
+@@ -1418,11 +1418,14 @@ uv_pid_t uv_os_getppid(void) {
+ 
+ 
+ int uv_os_getpriority(uv_pid_t pid, int* priority) {
+-  int r;
+-
+   if (priority == NULL)
+     return UV_EINVAL;
+ 
++#if defined(__QNXNTO__) && !__has_include(<sys/process.h>)
++  return UV_ENOSYS;
++#else
++  int r;
++
+   errno = 0;
+   r = getpriority(PRIO_PROCESS, (int) pid);
+ 
+@@ -1431,6 +1434,7 @@ int uv_os_getpriority(uv_pid_t pid, int* priority) {
+ 
+   *priority = r;
+   return 0;
++#endif
+ }
+ 
+ 
+@@ -1438,10 +1442,14 @@ int uv_os_setpriority(uv_pid_t pid, int priority) {
+   if (priority < UV_PRIORITY_HIGHEST || priority > UV_PRIORITY_LOW)
+     return UV_EINVAL;
+ 
++#if defined(__QNXNTO__) && !__has_include(<sys/process.h>)
++  return UV_ENOSYS;
++#else
+   if (setpriority(PRIO_PROCESS, (int) pid, priority) != 0)
+     return UV__ERR(errno);
+ 
+   return 0;
++#endif
+ }
+ 
+ 
+diff --git a/src/unix/fs.c b/src/unix/fs.c
+index 933c9c0..b697876 100644
+--- a/src/unix/fs.c
++++ b/src/unix/fs.c
+@@ -1463,7 +1463,8 @@ static void uv__to_stat(struct stat* src, uv_stat_t* dst) {
+   dst->st_birthtim.tv_nsec = src->st_ctimensec;
+   dst->st_flags = 0;
+   dst->st_gen = 0;
+-#elif !defined(_AIX) &&         \
++#elif !(defined(__QNXNTO__) && !__has_include(<sys/process.h>)) && \
++    !defined(_AIX) &&         \
+     !defined(__MVS__) && (      \
+     defined(__DragonFly__)   || \
+     defined(__FreeBSD__)     || \
+diff --git a/src/unix/qnx.c b/src/unix/qnx.c
+index ca148d3..2ea8bfc 100644
+--- a/src/unix/qnx.c
++++ b/src/unix/qnx.c
+@@ -23,7 +23,12 @@
+ #include "internal.h"
+ 
+ #include <string.h>
++#if __has_include(<sys/process.h>)
+ #include <sys/process.h>
++#else
++#include <process.h>
++#endif
++#include <unistd.h>
+ #include <sys/neutrino.h>
+ #include <sys/memmsg.h>
+ #include <sys/syspage.h>
+@@ -31,6 +36,7 @@
+ 
+ static void
+ get_mem_info(uint64_t* totalmem, uint64_t* freemem) {
++#if defined(DCMD_PROC_ASINFO)
+   mem_info_t msg;
+ 
+   memset(&msg, 0, sizeof(msg));
+@@ -45,6 +51,16 @@ get_mem_info(uint64_t* totalmem, uint64_t* freemem) {
+     *totalmem = 0;
+     *freemem = 0;
+   }
++#else
++  long page_size = sysconf(_SC_PAGESIZE);
++  long total_pages = sysconf(_SC_PHYS_PAGES);
++  long free_pages = sysconf(_SC_AVPHYS_PAGES);
++
++  *totalmem = page_size > 0 && total_pages > 0 ?
++      (uint64_t) page_size * (uint64_t) total_pages : 0;
++  *freemem = page_size > 0 && free_pages > 0 ?
++      (uint64_t) page_size * (uint64_t) free_pages : 0;
++#endif
+ }
+ 
+ 
+@@ -89,6 +105,7 @@ uint64_t uv_get_constrained_memory(void) {
+ 
+ 
+ int uv_resident_set_memory(size_t* rss) {
++#if defined(DCMD_PROC_ASINFO)
+   int fd;
+   procfs_asinfo asinfo;
+ 
+@@ -104,6 +121,9 @@ int uv_resident_set_memory(size_t* rss) {
+   uv__close(fd);
+   *rss = asinfo.rss;
+   return 0;
++#else
++  return UV_ENOSYS;
++#endif
+ }
+ 
+ 
+@@ -115,9 +135,13 @@ int uv_uptime(double* uptime) {
+ 
+ 
+ int uv_cpu_info(uv_cpu_info_t** cpu_infos, int* count) {
++#if defined(_SYSPAGE_ELEMENT_SIZE)
+   struct cpuinfo_entry* cpuinfo =
+     (struct cpuinfo_entry*)_SYSPAGE_ENTRY(_syspage_ptr, new_cpuinfo);
+   size_t cpuinfo_size = _SYSPAGE_ELEMENT_SIZE(_syspage_ptr, cpuinfo);
++#else
++  struct cpuinfo_entry* cpuinfo = SYSPAGE_ENTRY(cpuinfo);
++#endif
+   struct strings_entry* strings = _SYSPAGE_ENTRY(_syspage_ptr, strings);
+   int num_cpus = _syspage_ptr->num_cpu;
+   int i;
+@@ -130,7 +154,11 @@ int uv_cpu_info(uv_cpu_info_t** cpu_infos, int* count) {
+   for (i = 0; i < num_cpus; i++) {
+     (*cpu_infos)[i].model = strdup(&strings->data[cpuinfo->name]);
+     (*cpu_infos)[i].speed = cpuinfo->speed;
++#if defined(_SYSPAGE_ELEMENT_SIZE)
+     SYSPAGE_ARRAY_ADJ_OFFSET(cpuinfo, cpuinfo, cpuinfo_size);
++#else
++    cpuinfo++;
++#endif
+   }
+ 
+   return 0;

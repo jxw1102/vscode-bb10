@@ -1,0 +1,531 @@
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1675,6 +1675,8 @@
+         "debug/elf_reader.h",
+         "nix/xdg_util.cc",
+         "nix/xdg_util.h",
++        "process/memory_qnx.cc",
++        "process/process_metrics_qnx.cc",
+         "qnx_abort_override.cc",
+         "qnx_berry_daemon.cc",
+         "qnx_berry_daemon.h",
+@@ -1684,6 +1686,7 @@
+         "qnx_trace.cc",
+         "qnx_trace.h",
+         "qnx_pump_activity.h",
++        "threading/platform_thread_linux_base.cc",
+       ]
+       deps += [ "//base/third_party/xdg_user_dirs" ]
+     }
+diff --git a/base/debug/stack_trace_posix.cc b/base/debug/stack_trace_posix.cc
+--- a/base/debug/stack_trace_posix.cc
++++ b/base/debug/stack_trace_posix.cc
+@@ -336,6 +336,24 @@
+ 
+ #if BUILDFLAG(IS_QNX)
+ namespace {
++struct QnxStackFrames {
++  const void** next;
++  size_t remaining;
++};
++
++_Unwind_Reason_Code CollectQnxStackFrame(_Unwind_Context* context,
++                                       void* argument) {
++  auto* frames = static_cast<QnxStackFrames*>(argument);
++  if (frames->remaining == 0)
++    return _URC_END_OF_STACK;
++  const uintptr_t address = _Unwind_GetIP(context) & ~uintptr_t{1};
++  if (!address)
++    return _URC_END_OF_STACK;
++  *frames->next++ = reinterpret_cast<const void*>(address);
++  --frames->remaining;
++  return _URC_NO_REASON;
++}
++
+ // State for the .ARM.exidx/CFI unwind performed inside the SIGUSR2 sampler.
+ struct QnxUnwindCtx {
+   char* buf;
+@@ -1304,6 +1322,10 @@
+   // return values, we take no chance.
+   return base::saturated_cast<size_t>(
+       backtrace(const_cast<void**>(trace), base::saturated_cast<int>(count)));
++#elif BUILDFLAG(IS_QNX)
++  QnxStackFrames frames{trace, count};
++  _Unwind_Backtrace(CollectQnxStackFrame, &frames);
++  return count - frames.remaining;
+ #else
+   return 0;
+ #endif
+@@ -1316,14 +1338,31 @@
+ #if defined(HAVE_BACKTRACE)
+   PrintBacktraceOutputHandler handler;
+   ProcessBacktrace(trace_, count_, prefix_string, &handler);
+-#endif
+-}
+-
+-#if defined(HAVE_BACKTRACE)
++#elif BUILDFLAG(IS_QNX)
++  PrintBacktraceOutputHandler handler;
++  for (size_t i = 0; i < count_; ++i) {
++    char address[2 * sizeof(uintptr_t) + 1] = {};
++    internal::itoa_r(reinterpret_cast<intptr_t>(trace_[i]), address,
++                     sizeof(address), 16, 1);
++    if (prefix_string)
++      handler.HandleOutput(prefix_string);
++    handler.HandleOutput("0x");
++    handler.HandleOutput(address);
++    handler.HandleOutput("\n");
++  }
++#endif
++}
++
++#if defined(HAVE_BACKTRACE) || BUILDFLAG(IS_QNX)
+ void StackTrace::OutputToStreamWithPrefix(std::ostream* os,
+                                           const char* prefix_string) const {
++#if defined(HAVE_BACKTRACE)
+   StreamBacktraceOutputHandler handler(os);
+   ProcessBacktrace(trace_, count_, prefix_string, &handler);
++#else
++  for (size_t i = 0; i < count_; ++i)
++    (*os) << (prefix_string ? prefix_string : "") << trace_[i] << "\n";
++#endif
+ }
+ #endif
+ 
+diff --git a/base/posix/can_lower_nice_to.cc b/base/posix/can_lower_nice_to.cc
+--- a/base/posix/can_lower_nice_to.cc
++++ b/base/posix/can_lower_nice_to.cc
+@@ -10,6 +10,12 @@
+ #include <unistd.h>
+ 
+ #include "build/build_config.h"
++
++#if BUILDFLAG(IS_QNX)
++#include <pthread.h>
++#include <stdint.h>
++#include <sys/neutrino.h>
++#endif
+ 
+ // Not defined on AIX by default.
+ #if BUILDFLAG(IS_AIX)
+@@ -32,6 +38,19 @@
+     return true;
+   }
+ 
++#if BUILDFLAG(IS_QNX)
++  int policy = 0;
++  sched_param parameters = {};
++  struct _sched_info limits = {};
++  if (pthread_getschedparam(pthread_self(), &policy, &parameters) != 0 ||
++      SchedInfo(0, policy, &limits) < 0) {
++    return false;
++  }
++  const int64_t priority =
++      static_cast<int64_t>(parameters.sched_priority) - nice_value;
++  return priority >= limits.priority_min && priority <= limits.priority_max &&
++         (limits.priority_priv <= 0 || priority < limits.priority_priv);
++#else
+   // 2. Skip checking the CAP_SYS_NICE permission because it would require
+   // libcap.so.
+ 
+@@ -56,6 +75,7 @@
+   // And lowering niceness to |nice_value| is allowed if it is greater than or
+   // equal to the limit:
+   return nice_value >= lowest_nice_allowed;
++#endif
+ }
+ 
+ }  // namespace internal
+diff --git a/base/threading/platform_thread_posix.cc b/base/threading/platform_thread_posix.cc
+--- a/base/threading/platform_thread_posix.cc
++++ b/base/threading/platform_thread_posix.cc
+@@ -43,6 +43,7 @@
+ 
+ #if BUILDFLAG(IS_QNX)
+ #include <atomic>
++#include <sys/neutrino.h>
+ #endif
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+@@ -369,6 +370,14 @@
+   return ThreadIdNameManager::GetInstance()->GetName(CurrentId());
+ }
+ 
++#if BUILDFLAG(IS_QNX)
++void PlatformThreadBase::SetName(const std::string& name) {
++  SetNameCommon(name);
++  pthread_setname_np(pthread_self(),
++                    name.substr(0, _NTO_THREAD_NAME_MAX - 1).c_str());
++}
++#endif
++
+ // static
+ bool PlatformThreadBase::CreateWithType(size_t stack_size,
+                                     Delegate* delegate,
+@@ -433,6 +442,46 @@
+ }
+ 
+ namespace internal {
++
++#if BUILDFLAG(IS_QNX)
++const ThreadTypeToNiceValuePair kThreadTypeToNiceValueMap[7] = {
++    {ThreadType::kBackground, 8},        {ThreadType::kUtility, 4},
++    {ThreadType::kResourceEfficient, 2}, {ThreadType::kDefault, 0},
++    {ThreadType::kCompositing, -1},      {ThreadType::kDisplayCritical, -2},
++    {ThreadType::kRealtimeAudio, -3},
++};
++
++const ThreadPriorityToNiceValuePairForTest
++    kThreadPriorityToNiceValueMapForTest[7] = {
++        {ThreadPriorityForTest::kRealtimeAudio, -3},
++        {ThreadPriorityForTest::kDisplay, -2},
++        {ThreadPriorityForTest::kCompositing, -1},
++        {ThreadPriorityForTest::kNormal, 0},
++        {ThreadPriorityForTest::kResourceEfficient, 2},
++        {ThreadPriorityForTest::kUtility, 4},
++        {ThreadPriorityForTest::kBackground, 8},
++};
++
++namespace {
++std::atomic<int> qnx_base_priority{-1};
++}
++
++bool CanSetThreadTypeToRealtimeAudio() {
++  return CanLowerNiceTo(ThreadTypeToNiceValue(ThreadType::kRealtimeAudio));
++}
++
++absl::optional<ThreadPriorityForTest>
++GetCurrentThreadPriorityForPlatformForTest() {
++  int policy = 0;
++  sched_param parameters = {};
++  const int base = qnx_base_priority.load(std::memory_order_relaxed);
++  if (base < 0 ||
++      pthread_getschedparam(pthread_self(), &policy, &parameters) != 0) {
++    return absl::nullopt;
++  }
++  return NiceValueToThreadPriorityForTest(base - parameters.sched_priority);
++}
++#endif
+ 
+ void SetCurrentThreadTypeImpl(ThreadType thread_type,
+                               MessagePumpType pump_type_hint) {
+@@ -454,12 +503,11 @@
+   sched_param param = {};
+   if (pthread_getschedparam(pthread_self(), &policy, &param) != 0)
+     return;
+-  static std::atomic<int> g_qnx_base_prio{-1};
+-  int base = g_qnx_base_prio.load(std::memory_order_relaxed);
++  int base = qnx_base_priority.load(std::memory_order_relaxed);
+   if (base < 0) {
+     int expected = -1;
+-    g_qnx_base_prio.compare_exchange_strong(expected, param.sched_priority);
+-    base = g_qnx_base_prio.load(std::memory_order_relaxed);
++    qnx_base_priority.compare_exchange_strong(expected, param.sched_priority);
++    base = qnx_base_priority.load(std::memory_order_relaxed);
+   }
+   // kThreadTypeToNiceValueMap: lower nice == higher priority (kDisplayCritical
+   // is -8, kBackground is +10). Map nice to a delta around the process base.
+diff --git a/base/process/process_posix.cc b/base/process/process_posix.cc
+--- a/base/process/process_posix.cc
++++ b/base/process/process_posix.cc
+@@ -27,11 +27,19 @@
+ #include <sys/event.h>
+ #endif
+ 
++#if BUILDFLAG(IS_QNX)
++#include <sys/neutrino.h>
++#endif
++
+ #if BUILDFLAG(CLANG_PROFILING)
+ #include "base/test/clang_profiling.h"
+ #endif
+ 
+ namespace {
++
++#if BUILDFLAG(IS_QNX)
++constexpr int kQnxNormalPriority = 10;
++#endif
+ 
+ bool WaitpidWithTimeout(base::ProcessHandle handle,
+                         int* status,
+@@ -385,11 +393,45 @@
+ #endif
+ }
+ 
++#if BUILDFLAG(IS_QNX)
++bool Process::CanSetPriority() {
++  return true;
++}
++
++Process::Priority Process::GetPriority() const {
++  const int priority = GetOSPriority();
++  if (priority < 0 || priority > kQnxNormalPriority)
++    return Priority::kUserBlocking;
++  return priority < kQnxNormalPriority ? Priority::kBestEffort
++                                       : Priority::kUserVisible;
++}
++
++bool Process::SetPriority(Priority priority) {
++  DCHECK(IsValid());
++  sched_param parameters = {};
++  if (SchedGet(process_, 1, &parameters) < 0)
++    return false;
++  switch (priority) {
++    case Priority::kBestEffort:
++      parameters.sched_priority = kQnxNormalPriority - 4;
++      break;
++    case Priority::kUserVisible:
++      parameters.sched_priority = kQnxNormalPriority;
++      break;
++    case Priority::kUserBlocking:
++      parameters.sched_priority = kQnxNormalPriority + 2;
++      break;
++  }
++  return SchedSet(process_, 1, SCHED_NOCHANGE, &parameters) >= 0;
++}
++#endif
++
+ int Process::GetOSPriority() const {
+   DCHECK(IsValid());
+-#if defined(__QNX__)
+-  // QNX does not have getpriority(). Return default (0 = normal).
+-  return 0;
++#if BUILDFLAG(IS_QNX)
++  sched_param parameters = {};
++  return SchedGet(process_, 1, &parameters) >= 0 ? parameters.sched_priority
++                                                 : -1;
+ #else
+   return getpriority(PRIO_PROCESS, static_cast<id_t>(process_));
+ #endif
+diff --git a/base/process/memory_qnx.cc b/base/process/memory_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/base/process/memory_qnx.cc
+@@ -0,0 +1,50 @@
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/process/memory.h"
++
++#include <cstdlib>
++#include <new>
++
++#include "base/allocator/partition_allocator/src/partition_alloc/partition_alloc_buildflags.h"
++#include "base/allocator/partition_allocator/src/partition_alloc/shim/allocator_shim.h"
++
++namespace base {
++namespace {
++
++void ReleaseReservationOrTerminate() {
++  if (!internal::ReleaseAddressSpaceReservation())
++    TerminateBecauseOutOfMemory(0);
++}
++
++}  // namespace
++
++void EnableTerminationOnHeapCorruption() {
++  // The stock QNX allocator has no process-wide termination setting.
++}
++
++void EnableTerminationOnOutOfMemory() {
++  std::set_new_handler(&ReleaseReservationOrTerminate);
++#if BUILDFLAG(USE_ALLOCATOR_SHIM)
++  allocator_shim::SetCallNewHandlerOnMallocFailure(true);
++#endif
++}
++
++bool UncheckedMalloc(size_t size, void** result) {
++#if BUILDFLAG(USE_ALLOCATOR_SHIM)
++  *result = allocator_shim::UncheckedAlloc(size);
++#else
++  *result = malloc(size);
++#endif
++  return *result != nullptr;
++}
++
++void UncheckedFree(void* pointer) {
++#if BUILDFLAG(USE_ALLOCATOR_SHIM)
++  allocator_shim::UncheckedFree(pointer);
++#else
++  free(pointer);
++#endif
++}
++
++}  // namespace base
+diff --git a/base/process/process_metrics_qnx.cc b/base/process/process_metrics_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/base/process/process_metrics_qnx.cc
+@@ -0,0 +1,171 @@
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/process/process_metrics.h"
++
++#include <devctl.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <sys/neutrino.h>
++#include <sys/procfs.h>
++#include <sys/resource.h>
++#include <sys/syspage.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <optional>
++#include <string_view>
++
++#include "base/files/file_path.h"
++#include "base/files/scoped_file.h"
++#include "base/memory/ptr_util.h"
++#include "base/numerics/safe_conversions.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/process/process.h"
++#include "base/strings/stringprintf.h"
++#include "base/system/sys_info.h"
++
++namespace base {
++namespace {
++
++bool ReadProcessInfo(ProcessId process, procfs_info& info) {
++  if (process <= 0)
++    return false;
++  const std::string path = StringPrintf("/proc/%d/as", process);
++  ScopedFD fd(HANDLE_EINTR(open(path.c_str(), O_RDONLY | O_CLOEXEC)));
++  return fd.is_valid() &&
++         devctl(fd.get(), DCMD_PROC_INFO, &info, sizeof(info), nullptr) == EOK;
++}
++
++std::optional<uint64_t> PhysicalMemoryBytes(int page_count_key) {
++  const long page_count = sysconf(page_count_key);
++  const long page_size = sysconf(_SC_PAGESIZE);
++  if (page_count < 0 || page_size <= 0)
++    return std::nullopt;
++  return static_cast<uint64_t>(page_count) * static_cast<uint64_t>(page_size);
++}
++
++uint64_t PhysicalMemoryFromSyspage() {
++  // BB10 can omit _SC_PHYS_PAGES. The syspage lists each physical RAM bank.
++  const auto* regions = SYSPAGE_ENTRY(asinfo);
++  const size_t count = SYSPAGE_ENTRY_SIZE(asinfo) / sizeof(*regions);
++  const auto* names = reinterpret_cast<const char*>(SYSPAGE_ENTRY(strings));
++  const size_t names_size = SYSPAGE_ENTRY_SIZE(strings);
++  uint64_t bytes = 0;
++  constexpr std::string_view kRamName("ram\0", 4);
++  for (size_t i = 0; i < count; ++i) {
++    const auto& region = regions[i];
++    if (region.name < names_size && region.end >= region.start &&
++        std::string_view(names + region.name, names_size - region.name)
++                .substr(0, kRamName.size()) == kRamName) {
++      bytes += region.end - region.start + 1;
++    }
++  }
++  return bytes;
++}
++
++uint64_t TotalPhysicalMemoryBytes() {
++  const auto bytes = PhysicalMemoryBytes(_SC_PHYS_PAGES);
++  return bytes && *bytes ? *bytes : PhysicalMemoryFromSyspage();
++}
++
++}  // namespace
++
++ProcessMetrics::ProcessMetrics(ProcessHandle process) : process_(process) {}
++
++std::unique_ptr<ProcessMetrics> ProcessMetrics::CreateProcessMetrics(
++    ProcessHandle process) {
++  return WrapUnique(new ProcessMetrics(process));
++}
++
++TimeDelta ProcessMetrics::GetCumulativeCPUUsage() {
++  procfs_info info{};
++  if (!ReadProcessInfo(process_, info))
++    return TimeDelta();
++  return Microseconds(info.utime / Time::kNanosecondsPerMicrosecond) +
++         Microseconds(info.stime / Time::kNanosecondsPerMicrosecond);
++}
++
++bool ProcessMetrics::GetIOCounters(IoCounters*) const {
++  // The Neutrino process information record has no I/O accounting fields.
++  return false;
++}
++
++int ProcessMetrics::GetOpenFdCount() const {
++  procfs_info info{};
++  return ReadProcessInfo(process_, info)
++             ? saturated_cast<int>(info.num_fdcons)
++             : -1;
++}
++
++int ProcessMetrics::GetOpenFdSoftLimit() const {
++  rlimit limit{};
++  return process_ == GetCurrentProcId() && getrlimit(RLIMIT_NOFILE, &limit) == 0
++             ? saturated_cast<int>(limit.rlim_cur)
++             : -1;
++}
++
++Time Process::CreationTime() const {
++  procfs_info info{};
++  if (!IsValid() || !ReadProcessInfo(Pid(), info) || !info.start_time)
++    return Time();
++  return Time::UnixEpoch() +
++         Microseconds(info.start_time / Time::kNanosecondsPerMicrosecond);
++}
++
++ProcessId GetParentProcessId(ProcessHandle process) {
++  procfs_info info{};
++  return ReadProcessInfo(process, info) ? info.parent : -1;
++}
++
++FilePath GetProcessExecutablePath(ProcessHandle process) {
++  if (process <= 0)
++    return FilePath();
++  const std::string path = StringPrintf("/proc/%d/exefile", process);
++  ScopedFD fd(HANDLE_EINTR(open(path.c_str(), O_RDONLY | O_CLOEXEC)));
++  if (!fd.is_valid())
++    return FilePath();
++  char executable[PATH_MAX];
++  const ssize_t length =
++      HANDLE_EINTR(read(fd.get(), executable, sizeof(executable)));
++  if (length <= 0 || static_cast<size_t>(length) == sizeof(executable))
++    return FilePath();
++  std::string result(executable, static_cast<size_t>(length));
++  const auto terminator = result.find_first_of("\r\n\0", 0, 3);
++  if (terminator != std::string::npos)
++    result.resize(terminator);
++  return FilePath(result);
++}
++
++bool GetSystemMemoryInfo(SystemMemoryInfoKB* info) {
++  const auto total = TotalPhysicalMemoryBytes();
++  const auto available = PhysicalMemoryBytes(_SC_AVPHYS_PAGES);
++  if (!available || total == 0 || *available > total)
++    return false;
++  *info = SystemMemoryInfoKB();
++  info->total = saturated_cast<int>(total / 1024);
++  info->free = saturated_cast<int>(*available / 1024);
++  return true;
++}
++
++uint64_t SysInfo::AmountOfPhysicalMemoryImpl() {
++  return TotalPhysicalMemoryBytes();
++}
++
++uint64_t SysInfo::AmountOfAvailablePhysicalMemoryImpl() {
++  return PhysicalMemoryBytes(_SC_AVPHYS_PAGES).value_or(0);
++}
++
++std::string SysInfo::CPUModelName() {
++  if (SYSPAGE_ENTRY_SIZE(cpuinfo) < sizeof(cpuinfo_entry))
++    return std::string();
++  const size_t offset = SYSPAGE_ENTRY(cpuinfo)->name;
++  const size_t size = SYSPAGE_ENTRY_SIZE(strings);
++  if (offset >= size)
++    return std::string();
++  const char* name =
++      reinterpret_cast<const char*>(SYSPAGE_ENTRY(strings)) + offset;
++  return std::string(name, std::find(name, name + (size - offset), '\0'));
++}
++
++}  // namespace base

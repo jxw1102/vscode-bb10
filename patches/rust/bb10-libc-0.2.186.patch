@@ -1,0 +1,241 @@
+--- a/src/unix/mod.rs
++++ b/src/unix/mod.rs
+@@ -895,6 +895,7 @@
+         link_name = "fstat64"
+     )]
+     #[cfg_attr(musl_redir_time64, link_name = "__fstat_time64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "fstat64")]
+     pub fn fstat(fildes: c_int, buf: *mut stat) -> c_int;
+ 
+     pub fn mkdir(path: *const c_char, mode: mode_t) -> c_int;
+@@ -914,6 +915,7 @@
+         link_name = "stat64"
+     )]
+     #[cfg_attr(musl_redir_time64, link_name = "__stat_time64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "stat64")]
+     pub fn stat(path: *const c_char, buf: *mut stat) -> c_int;
+ 
+     pub fn pclose(stream: *mut crate::FILE) -> c_int;
+@@ -929,12 +931,14 @@
+         link_name = "open$UNIX2003"
+     )]
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "open64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "open64")]
+     pub fn open(path: *const c_char, oflag: c_int, ...) -> c_int;
+     #[cfg_attr(
+         all(target_os = "macos", target_arch = "x86"),
+         link_name = "creat$UNIX2003"
+     )]
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "creat64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "creat64")]
+     pub fn creat(path: *const c_char, mode: mode_t) -> c_int;
+     #[cfg_attr(
+         all(target_os = "macos", target_arch = "x86"),
+@@ -968,6 +972,7 @@
+         link_name = "readdir@FBSD_1.0"
+     )]
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "readdir64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "readdir64")]
+     pub fn readdir(dirp: *mut crate::DIR) -> *mut crate::dirent;
+     #[cfg_attr(
+         all(target_os = "macos", target_arch = "x86"),
+@@ -1088,6 +1093,7 @@
+     #[cfg_attr(target_os = "solaris", link_name = "__link_xpg4")]
+     pub fn link(src: *const c_char, dst: *const c_char) -> c_int;
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "lseek64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "lseek64")]
+     pub fn lseek(fd: c_int, offset: off_t, whence: c_int) -> off_t;
+     pub fn pathconf(path: *const c_char, name: c_int) -> c_long;
+     pub fn pipe(fds: *mut c_int) -> c_int;
+@@ -1153,12 +1159,14 @@
+         link_name = "pread$UNIX2003"
+     )]
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "pread64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "pread64")]
+     pub fn pread(fd: c_int, buf: *mut c_void, count: size_t, offset: off_t) -> ssize_t;
+     #[cfg_attr(
+         all(target_os = "macos", target_arch = "x86"),
+         link_name = "pwrite$UNIX2003"
+     )]
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "pwrite64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "pwrite64")]
+     pub fn pwrite(fd: c_int, buf: *const c_void, count: size_t, offset: off_t) -> ssize_t;
+     pub fn umask(mask: mode_t) -> mode_t;
+ 
+@@ -1187,6 +1195,7 @@
+         link_name = "mmap$UNIX2003"
+     )]
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "mmap64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "mmap64")]
+     pub fn mmap(
+         addr: *mut c_void,
+         len: size_t,
+@@ -1219,6 +1228,7 @@
+         link_name = "lstat64"
+     )]
+     #[cfg_attr(musl_redir_time64, link_name = "__lstat_time64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "lstat64")]
+     pub fn lstat(path: *const c_char, buf: *mut stat) -> c_int;
+ 
+     #[cfg_attr(
+@@ -1242,8 +1252,10 @@
+     pub fn symlink(path1: *const c_char, path2: *const c_char) -> c_int;
+ 
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "truncate64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "truncate64")]
+     pub fn truncate(path: *const c_char, length: off_t) -> c_int;
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "ftruncate64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "ftruncate64")]
+     pub fn ftruncate(fd: c_int, length: off_t) -> c_int;
+ 
+     pub fn signal(signum: c_int, handler: sighandler_t) -> sighandler_t;
+@@ -1573,8 +1585,10 @@
+     pub fn sem_trywait(sem: *mut sem_t) -> c_int;
+     pub fn sem_post(sem: *mut sem_t) -> c_int;
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "statvfs64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "statvfs64")]
+     pub fn statvfs(path: *const c_char, buf: *mut crate::statvfs) -> c_int;
+     #[cfg_attr(gnu_file_offset_bits64, link_name = "fstatvfs64")]
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "fstatvfs64")]
+     pub fn fstatvfs(fd: c_int, buf: *mut crate::statvfs) -> c_int;
+ 
+     #[cfg_attr(target_os = "netbsd", link_name = "__sigemptyset14")]
+@@ -2238,6 +2252,7 @@
+             /// https://docs.oracle.com/cd/E36784_01/html/E36873/libc-3lib.html
+             /// https://www.unix.com/man-page/opensolaris/3LIB/libc/
+             #[cfg_attr(gnu_file_offset_bits64, link_name = "readdir64_r")]
++            #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "readdir64_r")]
+             pub fn readdir_r(
+                 dirp: *mut crate::DIR,
+                 entry: *mut crate::dirent,
+--- a/src/unix/nto/mod.rs
++++ b/src/unix/nto/mod.rs
+@@ -83,6 +83,7 @@
+         d_reserved: Padding<u32>,
+     }
+ 
++    #[cfg(not(target_env = "bb10"))]
+     pub struct stat {
+         pub st_ino: crate::ino_t,
+         pub st_size: off_t,
+@@ -109,7 +110,7 @@
+         pub imr_interface: in_addr,
+     }
+ 
+-    #[cfg_attr(any(target_env = "nto71", target_env = "nto70"), repr(packed))]
++    #[cfg_attr(any(target_env = "nto71", target_env = "nto70", target_env = "bb10"), repr(packed))]
+     pub struct in_addr {
+         pub s_addr: crate::in_addr_t,
+     }
+@@ -262,7 +263,7 @@
+         pub arp_flags: c_int,
+     }
+ 
+-    #[cfg_attr(any(target_env = "nto71", target_env = "nto70"), repr(packed))]
++    #[cfg_attr(any(target_env = "nto71", target_env = "nto70", target_env = "bb10"), repr(packed))]
+     pub struct arphdr {
+         pub ar_hrd: u16,
+         pub ar_pro: u16,
+@@ -897,6 +898,7 @@
+ // QNX Network Stack Versioning:
+ //
+ // The `if` block targets the legacy `io-pkt` stack.
++// - target_env = "bb10": BlackBerry 10
+ // - target_env = "nto70": QNX 7.0
+ // - target_env = "nto71": Standard QNX 7.1 (default legacy stack)
+ //
+@@ -904,7 +906,7 @@
+ // - target_env = "nto71_iosock": QNX 7.1 with the optional new stack
+ // - target_env = "nto80": QNX 8.0
+ cfg_if! {
+-    if #[cfg(any(target_env = "nto70", target_env = "nto71"))] {
++    if #[cfg(any(target_env = "bb10", target_env = "nto70", target_env = "nto71"))] {
+         pub const SCM_CREDS: c_int = 0x04;
+         pub const IFF_NOTRAILERS: c_int = 0x00000020;
+         pub const AF_INET6: c_int = 24;
+@@ -2603,7 +2605,7 @@
+ // functions are provided by libregex.
+ // In QNX <=7.0, libregex functions were included in libc itself.
+ #[link(name = "socket")]
+-#[cfg_attr(not(target_env = "nto70"), link(name = "regex"))]
++#[cfg_attr(not(any(target_env = "bb10", target_env = "nto70")), link(name = "regex"))]
+ extern "C" {
+     pub fn sem_destroy(sem: *mut sem_t) -> c_int;
+     pub fn sem_init(sem: *mut sem_t, pshared: c_int, value: c_uint) -> c_int;
+@@ -2626,6 +2628,7 @@
+     pub fn memalign(align: size_t, size: size_t) -> *mut c_void;
+     pub fn setgroups(ngroups: c_int, ptr: *const crate::gid_t) -> c_int;
+ 
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "posix_fadvise64")]
+     pub fn posix_fadvise(fd: c_int, offset: off_t, len: off_t, advise: c_int) -> c_int;
+     pub fn futimens(fd: c_int, times: *const crate::timespec) -> c_int;
+     pub fn nl_langinfo(item: crate::nl_item) -> *mut c_char;
+@@ -2727,6 +2730,7 @@
+     pub fn ftok(pathname: *const c_char, proj_id: c_int) -> crate::key_t;
+     pub fn mprotect(addr: *mut c_void, len: size_t, prot: c_int) -> c_int;
+ 
++    #[cfg_attr(all(target_os = "nto", target_env = "bb10"), link_name = "posix_fallocate64")]
+     pub fn posix_fallocate(fd: c_int, offset: off_t, len: off_t) -> c_int;
+     pub fn mkostemp(template: *mut c_char, flags: c_int) -> c_int;
+     pub fn mkostemps(template: *mut c_char, suffixlen: c_int, flags: c_int) -> c_int;
+@@ -3207,6 +3211,9 @@
+     } else if #[cfg(target_arch = "aarch64")] {
+         mod aarch64;
+         pub use self::aarch64::*;
++    } else if #[cfg(all(target_arch = "arm", target_env = "bb10"))] {
++        mod bb10;
++        pub use self::bb10::*;
+     } else {
+         panic!("Unsupported arch");
+     }
+--- /dev/null
++++ b/src/unix/nto/bb10.rs
+@@ -0,0 +1,48 @@
++use crate::prelude::*;
++
++pub type time_t = u32;
++pub type wchar_t = u32;
++
++s! {
++    pub struct stat {
++        pub st_ino: crate::ino_t,
++        pub st_size: crate::off_t,
++        pub st_dev: crate::dev_t,
++        pub st_rdev: crate::dev_t,
++        pub st_uid: crate::uid_t,
++        pub st_gid: crate::gid_t,
++        pub st_mtime: time_t,
++        pub st_atime: time_t,
++        pub st_ctime: time_t,
++        pub st_mode: crate::mode_t,
++        pub st_nlink: crate::nlink_t,
++        pub st_blocksize: crate::blksize_t,
++        pub st_nblocks: i32,
++        pub st_blksize: crate::blksize_t,
++        pub st_blocks: crate::blkcnt_t,
++    }
++
++    pub struct arm_cpu_registers {
++        pub gpr: [u32; 16],
++        pub spsr: u32,
++    }
++
++    pub struct arm_fpu_registers {
++        pub reg: [u64; 32],
++        pub fpscr: u32,
++        pub fpexc: u32,
++        pub fpinst: u32,
++        pub fpinst2: u32,
++    }
++
++    pub struct mcontext_t {
++        pub cpu: arm_cpu_registers,
++        pub fpu: arm_fpu_registers,
++    }
++
++    pub struct stack_t {
++        pub ss_sp: *mut c_void,
++        pub ss_size: size_t,
++        pub ss_flags: c_int,
++    }
++}

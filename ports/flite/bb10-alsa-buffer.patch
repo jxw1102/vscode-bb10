@@ -1,0 +1,34 @@
+diff --git a/src/audio/au_alsa.c b/src/audio/au_alsa.c
+--- a/src/audio/au_alsa.c
++++ b/src/audio/au_alsa.c
+@@ -166,6 +166,14 @@
+ 	return NULL;
+     }
+ 
++#ifdef __QNXNTO__
++    /* The BB10 ALSA library configures latency through hardware parameters. */
++    unsigned int buffer_time = 50000;
++    int direction = 0;
++    snd_pcm_hw_params_set_buffer_time_near(pcm_handle, hwparams,
++                                          &buffer_time, &direction);
++#endif
++
+     /* Commit hardware parameters */
+     err = snd_pcm_hw_params(pcm_handle, hwparams);
+     if (err < 0) 
+@@ -179,6 +187,7 @@
+     /* Make sure the device is ready to accept data */
+     assert(snd_pcm_state(pcm_handle) == SND_PCM_STATE_PREPARED);
+ 
++#ifndef __QNXNTO__
+     /* snd_pcm_hw_params_free(hwparams); */
+     /* There doesn't seem to be another way to set the latency -- if done
+        here, it works, if not, it looses the first 2s or so */
+@@ -189,6 +198,7 @@
+                        real_rate,
+                        1,
+                        50000);
++#endif
+ 
+     /* Write hardware parameters to flite audio device data structure */
+     ad = cst_alloc(cst_audiodev, 1);

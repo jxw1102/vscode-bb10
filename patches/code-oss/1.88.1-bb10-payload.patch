@@ -1,0 +1,40 @@
+diff --git a/build/gulpfile.vscode.js b/build/gulpfile.vscode.js
+index e1507e0..7c33e64 100644
+--- a/build/gulpfile.vscode.js
++++ b/build/gulpfile.vscode.js
+@@ -339,8 +339,12 @@ function packageTask(platform, arch, sourceFolderName, destinationFolderName, op
+ 		let result = all
+ 			.pipe(util.skipDirectories())
+ 			.pipe(util.fixWin32DirectoryPermissions())
+-			.pipe(filter(['**', '!**/.github/**'], { dot: true })) // https://github.com/microsoft/vscode/issues/116523
+-			.pipe(electron({ ...config, platform, arch: arch === 'armhf' ? 'arm' : arch, ffmpegChromium: false }))
++			.pipe(filter(['**', '!**/.github/**'], { dot: true })); // https://github.com/microsoft/vscode/issues/116523
++		if (opts.appOnly) {
++			return result.pipe(vfs.dest(destination));
++		}
++
++		result = result.pipe(electron({ ...config, platform, arch: arch === 'armhf' ? 'arm' : arch, ffmpegChromium: false }))
+ 			.pipe(filter(['**', '!LICENSE', '!version'], { dot: true }));
+ 
+ 		if (platform === 'linux') {
+@@ -470,6 +474,20 @@ BUILD_TARGETS.forEach(buildTarget => {
+ 	}
+ });
+ 
++const qnxAppDestination = 'CodeOSS-qnx-app';
++const qnxPayloadTask = task.define('vscode-qnx-app-payload', task.series(
++	util.rimraf(path.join(buildRoot, qnxAppDestination)),
++	packageTask('qnx', 'arm', 'out-vscode-min', qnxAppDestination, { appOnly: true })
++));
++gulp.task(qnxPayloadTask);
++gulp.task(task.define('vscode-qnx-app', task.series(
++	gulp.task('compile-build-pr'),
++	compileExtensionsBuildTask,
++	compileExtensionMediaBuildTask,
++	minifyVSCodeTask,
++	qnxPayloadTask
++)));
++
+ // #region nls
+ 
+ const innoSetupConfig = {

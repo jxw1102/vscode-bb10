@@ -1,0 +1,18 @@
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1490,9 +1490,13 @@
+       "base/network_change_notifier_fuchsia.h",
+       "base/network_interfaces_fuchsia.cc",
+       "base/network_interfaces_fuchsia.h",
+-      "base/platform_mime_util_fuchsia.cc",
+       "cert/test_root_certs_builtin.cc",
+     ]
++  }
++
++  if (is_fuchsia || is_qnx) {
++    # Use Chromium's built-in MIME mappings when no system database is exposed.
++    sources += [ "base/platform_mime_util_fuchsia.cc" ]
+   }
+ 
+   if (is_qnx) {

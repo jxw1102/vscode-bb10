@@ -1,0 +1,235 @@
+diff --git a/skia/BUILD.gn b/skia/BUILD.gn
+index 7d4a7386f2..91d6a5ad30 100644
+--- a/skia/BUILD.gn
++++ b/skia/BUILD.gn
+@@ -313,7 +313,7 @@ component("skia") {
+   if (is_android) {
+     sources += [ "ext/fontmgr_default_android.cc" ]
+   }
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_qnx) {
+     sources += [ "ext/fontmgr_default_linux.cc" ]
+   }
+   if (is_ios) {
+@@ -489,7 +489,7 @@ component("skia") {
+     ]
+   }
+ 
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_qnx) {
+     sources += [
+       "//third_party/skia/src/ports/SkFontConfigInterface.cpp",
+       "//third_party/skia/src/ports/SkFontConfigInterface_direct.cpp",
+@@ -575,6 +575,8 @@ component("skia") {
+       "//third_party/fontconfig",
+       "//third_party/icu:icuuc",
+     ]
++  } else if (is_qnx) {
++    deps += [ "//third_party/fontconfig" ]
+   }
+ 
+   if (is_android) {
+diff --git a/third_party/blink/public/BUILD.gn b/third_party/blink/public/BUILD.gn
+index 8d54331ddf..1f2516479a 100644
+--- a/third_party/blink/public/BUILD.gn
++++ b/third_party/blink/public/BUILD.gn
+@@ -404,7 +404,7 @@ source_set("blink_headers") {
+     ]
+   }
+ 
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_qnx) {
+     sources += [ "platform/linux/web_sandbox_support.h" ]
+   }
+ 
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 7aec5fce68..8d9383fba0 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1633,6 +1633,8 @@ component("platform") {
+       "fonts/linux/font_unique_name_lookup_linux.cc",
+       "fonts/linux/font_unique_name_lookup_linux.h",
+     ]
++  } else if (is_qnx) {
++    sources += [ "fonts/linux/font_cache_linux.cc" ]
+   }
+ 
+   if (is_win) {
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.h b/third_party/blink/renderer/platform/fonts/font_cache.h
+index ae5cee24b4..ec17eb3932 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.h
++++ b/third_party/blink/renderer/platform/fonts/font_cache.h
+@@ -56,7 +56,7 @@
+ #include "third_party/skia/include/core/SkFontMgr.h"
+ #include "third_party/skia/include/core/SkRefCnt.h"
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_QNX)
+ #include "ui/gfx/font_fallback_linux.h"
+ #endif
+ 
+@@ -250,7 +250,7 @@ class PLATFORM_EXPORT FontCache final {
+       const char* locale_family_name);
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_QNX)
+   static bool GetFontForCharacter(UChar32,
+                                   const char* preferred_locale,
+                                   gfx::FallbackFontData*);
+@@ -330,14 +330,15 @@ class PLATFORM_EXPORT FontCache final {
+                                    const FontFaceCreationParams&,
+                                    std::string& name);
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_QNX)
+   static AtomicString GetFamilyNameForCharacter(SkFontMgr*,
+                                                 UChar32,
+                                                 const FontDescription&,
+                                                 const char* family_name,
+                                                 FontFallbackPriority);
+ #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) ||
+-        // BUILDFLAG(IS_CHROMEOS)
++        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_QNX)
+ 
+   scoped_refptr<SimpleFontData> FallbackOnStandardFontStyle(
+       const FontDescription&,
+diff --git a/third_party/blink/renderer/platform/fonts/linux/font_cache_linux.cc b/third_party/blink/renderer/platform/fonts/linux/font_cache_linux.cc
+index cdc9c185c3..2621dede0b 100644
+--- a/third_party/blink/renderer/platform/fonts/linux/font_cache_linux.cc
++++ b/third_party/blink/renderer/platform/fonts/linux/font_cache_linux.cc
+@@ -34,7 +34,12 @@
+ namespace blink {
+ 
+ static AtomicString& MutableSystemFontFamily() {
++#if BUILDFLAG(IS_QNX)
++  DEFINE_THREAD_SAFE_STATIC_LOCAL(AtomicString, system_font_family,
++                                  ("sans-serif"));
++#else
+   DEFINE_THREAD_SAFE_STATIC_LOCAL(AtomicString, system_font_family, ());
++#endif
+   return system_font_family;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+index 6730bc0429..d2e950e800 100644
+--- a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+@@ -64,10 +64,10 @@ AtomicString ToAtomicString(const SkString& str) {
+   return AtomicString::FromUTF8(str.c_str(), str.size());
+ }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+-// This function is called on android or when we are emulating android fonts on
+-// linux and the embedder has overriden the default fontManager with
+-// WebFontRendering::setSkiaFontMgr.
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_QNX)
++// Used on Android and by Fontconfig platforms when the embedder supplies a
++// font manager through WebFontRendering::setSkiaFontMgr.
+ // static
+ AtomicString FontCache::GetFamilyNameForCharacter(
+     SkFontMgr* fm,
+@@ -89,7 +89,7 @@ AtomicString FontCache::GetFamilyNameForCharacter(
+   return ToAtomicString(skia_family_name);
+ }
+ #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_LINUX) ||
+-        // BUILDFLAG(IS_CHROMEOS)
++        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_QNX)
+ 
+ void FontCache::PlatformInit() {}
+ 
+diff --git a/third_party/fontconfig/BUILD.gn b/third_party/fontconfig/BUILD.gn
+index 6d89abc799..eab45c2495 100644
+--- a/third_party/fontconfig/BUILD.gn
++++ b/third_party/fontconfig/BUILD.gn
+@@ -5,7 +5,7 @@
+ import("//build/config/sanitizers/sanitizers.gni")
+ import("//third_party/fontconfig/fontconfig.gni")
+ 
+-assert(is_linux || is_chromeos)
++assert(is_linux || is_chromeos || is_qnx)
+ 
+ if (use_bundled_fontconfig) {
+   config("fontconfig_config") {
+diff --git a/third_party/fontconfig/fontconfig.gni b/third_party/fontconfig/fontconfig.gni
+index 90c1fc0dbb..06f435ec49 100644
+--- a/third_party/fontconfig/fontconfig.gni
++++ b/third_party/fontconfig/fontconfig.gni
+@@ -5,7 +5,7 @@
+ import("//build/config/chromeos/args.gni")
+ import("//build/config/features.gni")
+ 
+-assert(is_linux || is_chromeos)
++assert(is_linux || is_chromeos || is_qnx)
+ 
+ declare_args() {
+   use_bundled_fontconfig = (is_linux || is_chromeos) && !is_chromeos_device
+diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
+index 9161edba82..31da217a98 100644
+--- a/ui/gfx/BUILD.gn
++++ b/ui/gfx/BUILD.gn
+@@ -172,7 +172,7 @@ component("gfx") {
+       "android/view_configuration.h",
+     ]
+   }
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_qnx) {
+     sources += [
+       "font_fallback_linux.cc",
+       "font_fallback_linux.h",
+@@ -419,7 +420,7 @@ component("gfx") {
+   if (is_linux) {
+     deps += [ "//ui/linux:linux_ui" ]
+   }
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_qnx) {
+     deps += [ "//third_party/fontconfig" ]
+   }
+ 
+diff --git a/ui/gfx/font_render_params.h b/ui/gfx/font_render_params.h
+index 9aeb46403a..297fc13594 100644
+--- a/ui/gfx/font_render_params.h
++++ b/ui/gfx/font_render_params.h
+@@ -109,7 +109,7 @@ GFX_EXPORT FontRenderParams GetFontRenderParams(
+     const FontRenderParamsQuery& query,
+     std::string* family_out);
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_QNX)
+ // Clears GetFontRenderParams()'s cache. Intended to be called by tests that are
+ // changing Fontconfig's configuration.
+ GFX_EXPORT void ClearFontRenderParamsCacheForTest();
+@@ -119,7 +119,7 @@ GFX_EXPORT void ClearFontRenderParamsCacheForTest();
+ GFX_EXPORT float GetFontRenderParamsDeviceScaleFactor();
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_QNX)
+ // Sets the device scale factor for FontRenderParams to decide
+ // if it should enable subpixel positioning.
+ GFX_EXPORT void SetFontRenderParamsDeviceScaleFactor(
+diff --git a/ui/gfx/linux/fontconfig_util.cc b/ui/gfx/linux/fontconfig_util.cc
+index 62ee9e42e7..7c450b3fed 100644
+--- a/ui/gfx/linux/fontconfig_util.cc
++++ b/ui/gfx/linux/fontconfig_util.cc
+@@ -178,6 +178,10 @@ std::string GetFilename(FcPattern* pattern) {
+ base::FilePath GetFontPath(FcPattern* pattern) {
+   std::string filename = GetFilename(pattern);
+ 
++#if BUILDFLAG(IS_QNX)
++  // BB10's Fontconfig 2.9 reports absolute paths in its host filesystem.
++  return base::FilePath(filename);
++#else
+   // Obtains the system root directory in 'config' if available. All files
+   // (including file properties in patterns) obtained from this 'config' are
+   // relative to this system root directory.
+@@ -195,6 +199,7 @@ base::FilePath GetFontPath(FcPattern* pattern) {
+     return base::FilePath();
+ 
+   return base::FilePath(sysroot).Append(filename);
++#endif
+ }
+ 
+ int GetFontTtcIndex(FcPattern* pattern) {

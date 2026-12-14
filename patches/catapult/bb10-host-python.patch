@@ -1,0 +1,14 @@
+diff --git a/tracing/bin/generate_about_tracing_contents b/tracing/bin/generate_about_tracing_contents
+--- a/tracing/bin/generate_about_tracing_contents
++++ b/tracing/bin/generate_about_tracing_contents
+@@ -6,6 +6,10 @@
+ import os
+ import sys
+ 
++if sys.version_info >= (3, 12):
++  # The bundled six importer predates Python 3.12.
++  import six
++
+ if __name__ == '__main__':
+   tracing_path = os.path.abspath(os.path.join(
+     os.path.dirname(os.path.realpath(__file__)), '..'))

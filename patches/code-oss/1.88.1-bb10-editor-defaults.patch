@@ -1,0 +1,11 @@
+--- a/src/vs/workbench/contrib/files/browser/files.contribution.ts
++++ b/src/vs/workbench/contrib/files/browser/files.contribution.ts
+@@ -355,7 +355,7 @@
+ 		'files.simpleDialog.enable': {
+ 			'type': 'boolean',
+ 			'description': nls.localize('files.simpleDialog.enable', "Enables the simple file dialog for opening and saving files and folders. The simple file dialog replaces the system file dialog when enabled."),
+-			'default': false
++			'default': true
+ 		},
+ 		'files.participants.timeout': {
+ 			type: 'number',

@@ -1,0 +1,108 @@
+diff --git a/src/vs/workbench/contrib/debug/common/debug.ts b/src/vs/workbench/contrib/debug/common/debug.ts
+index 9355d68..2e67d69 100644
+--- a/src/vs/workbench/contrib/debug/common/debug.ts
++++ b/src/vs/workbench/contrib/debug/common/debug.ts
+@@ -806,6 +806,7 @@ export interface IConfig extends IEnvConfig {
+ 	windows?: IEnvConfig;
+ 	osx?: IEnvConfig;
+ 	linux?: IEnvConfig;
++	qnx?: IEnvConfig;
+ 
+ 	// internals
+ 	__configurationTarget?: ConfigurationTarget;
+@@ -890,6 +891,7 @@ export interface IDebuggerContribution extends IPlatformSpecificAdapterContribut
+ 	windows?: IPlatformSpecificAdapterContribution;
+ 	osx?: IPlatformSpecificAdapterContribution;
+ 	linux?: IPlatformSpecificAdapterContribution;
++	qnx?: IPlatformSpecificAdapterContribution;
+ 
+ 	// internal
+ 	aiKey?: string;
+diff --git a/src/vs/workbench/contrib/debug/common/debugSchemas.ts b/src/vs/workbench/contrib/debug/common/debugSchemas.ts
+index 31ec9fc..e5df834 100644
+--- a/src/vs/workbench/contrib/debug/common/debugSchemas.ts
++++ b/src/vs/workbench/contrib/debug/common/debugSchemas.ts
+@@ -117,6 +117,16 @@ export const debuggersExtPoint = extensionsRegistry.ExtensionsRegistry.registerE
+ 						}
+ 					}
+ 				},
++				qnx: {
++					description: nls.localize('vscode.extension.contributes.debuggers.qnx', "QNX specific settings."),
++					type: 'object',
++					properties: {
++						program: { type: 'string' },
++						args: { type: 'array', items: { type: 'string' } },
++						runtime: { type: 'string' },
++						runtimeArgs: { type: 'array', items: { type: 'string' } }
++					}
++				},
+ 				strings: {
+ 					description: nls.localize('vscode.extension.contributes.debuggers.strings', "UI strings contributed by this debug adapter."),
+ 					type: 'object',
+diff --git a/src/vs/workbench/contrib/debug/common/debugger.ts b/src/vs/workbench/contrib/debug/common/debugger.ts
+index da2de14..854d45f 100644
+--- a/src/vs/workbench/contrib/debug/common/debugger.ts
++++ b/src/vs/workbench/contrib/debug/common/debugger.ts
+@@ -300,6 +300,10 @@ export class Debugger implements IDebugger, IDebuggerMetadata {
+ 					linux: {
+ 						$ref: `#/definitions/${platformSpecificDefinitionId}`,
+ 						description: nls.localize('debugLinuxConfiguration', "Linux specific launch configuration attributes."),
++					},
++					qnx: {
++						$ref: `#/definitions/${platformSpecificDefinitionId}`,
++						description: nls.localize('debugQnxConfiguration', "QNX specific launch configuration attributes."),
+ 					}
+ 				}
+ 			};
+diff --git a/src/vs/workbench/contrib/debug/node/debugAdapter.ts b/src/vs/workbench/contrib/debug/node/debugAdapter.ts
+index 4275f9e..7e944f9 100644
+--- a/src/vs/workbench/contrib/debug/node/debugAdapter.ts
++++ b/src/vs/workbench/contrib/debug/node/debugAdapter.ts
+@@ -329,6 +329,9 @@ export class ExecutableDebugAdapter extends StreamDebugAdapter {
+ 		if (contribution.linux) {
+ 			result.linux = ExecutableDebugAdapter.extract(contribution.linux, extensionFolderPath);
+ 		}
++		if (contribution.qnx) {
++			result.qnx = ExecutableDebugAdapter.extract(contribution.qnx, extensionFolderPath);
++		}
+ 		return result;
+ 	}
+ 
+@@ -362,6 +365,8 @@ export class ExecutableDebugAdapter extends StreamDebugAdapter {
+ 			platformInfo = result.osx;
+ 		} else if (platform.isLinux) {
+ 			platformInfo = result.linux;
++		} else if (platform.isQNX) {
++			platformInfo = result.qnx;
+ 		}
+ 		platformInfo = platformInfo || result;
+ 
+diff --git a/src/vs/workbench/services/configurationResolver/common/variableResolver.ts b/src/vs/workbench/services/configurationResolver/common/variableResolver.ts
+index c841b6f..e14b09d 100644
+--- a/src/vs/workbench/services/configurationResolver/common/variableResolver.ts
++++ b/src/vs/workbench/services/configurationResolver/common/variableResolver.ts
+@@ -8,7 +8,7 @@ import * as process from 'vs/base/common/process';
+ import * as types from 'vs/base/common/types';
+ import * as objects from 'vs/base/common/objects';
+ import { IStringDictionary } from 'vs/base/common/collections';
+-import { IProcessEnvironment, isWindows, isMacintosh, isLinux } from 'vs/base/common/platform';
++import { IProcessEnvironment, isWindows, isMacintosh, isLinux, isQNX } from 'vs/base/common/platform';
+ import { normalizeDriveLetter } from 'vs/base/common/labels';
+ import { localize } from 'vs/nls';
+ import { URI as uri } from 'vs/base/common/uri';
+@@ -94,12 +94,15 @@ export class AbstractVariableResolverService implements IConfigurationResolverSe
+ 			Object.keys(result.osx).forEach(key => result[key] = result.osx[key]);
+ 		} else if (isLinux && result.linux) {
+ 			Object.keys(result.linux).forEach(key => result[key] = result.linux[key]);
++		} else if (isQNX && result.qnx) {
++			Object.keys(result.qnx).forEach(key => result[key] = result.qnx[key]);
+ 		}
+ 
+ 		// delete all platform specific sections
+ 		delete result.windows;
+ 		delete result.osx;
+ 		delete result.linux;
++		delete result.qnx;
+ 
+ 		// substitute all variables recursively in string values
+ 		const environmentPromises: Environment = {

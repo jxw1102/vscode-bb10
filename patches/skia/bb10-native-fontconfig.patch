@@ -1,0 +1,36 @@
+diff --git a/src/ports/SkFontConfigInterface_direct.cpp b/src/ports/SkFontConfigInterface_direct.cpp
+index f735f43..4950653 100644
+--- a/src/ports/SkFontConfigInterface_direct.cpp
++++ b/src/ports/SkFontConfigInterface_direct.cpp
+@@ -528,6 +528,7 @@ bool SkFontConfigInterfaceDirect::isValidPattern(FcPattern* pattern) {
+         return false;
+     }
+ 
++#if !defined(__QNXNTO__)
+     FcConfig* fc = fFC;
+     UniqueFCConfig fcStorage;
+     if (!fc) {
+@@ -542,6 +543,7 @@ bool SkFontConfigInterfaceDirect::isValidPattern(FcPattern* pattern) {
+         resolvedFilename += c_filename;
+         c_filename = resolvedFilename.c_str();
+     }
++#endif
+     return this->isAccessible(c_filename);
+ }
+ 
+@@ -679,6 +681,7 @@ bool SkFontConfigInterfaceDirect::matchFamilyName(const char familyName[],
+         FcFontSetDestroy(font_set);
+         return false;
+     }
++#if !defined(__QNXNTO__)
+     const char* sysroot = (const char*)FcConfigGetSysRoot(fc);
+     SkString resolvedFilename;
+     if (sysroot) {
+@@ -686,6 +689,7 @@ bool SkFontConfigInterfaceDirect::matchFamilyName(const char familyName[],
+         resolvedFilename += c_filename;
+         c_filename = resolvedFilename.c_str();
+     }
++#endif
+ 
+     int face_index = get_int(match, FC_INDEX, 0);
+ 

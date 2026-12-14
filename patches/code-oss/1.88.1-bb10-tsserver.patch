@@ -1,0 +1,49 @@
+--- a/extensions/typescript-language-features/package.json
++++ b/extensions/typescript-language-features/package.json
+@@ -156,7 +156,7 @@
+         },
+         "typescript.disableAutomaticTypeAcquisition": {
+           "type": "boolean",
+-          "default": false,
++          "default": true,
+           "markdownDescription": "%typescript.disableAutomaticTypeAcquisition%",
+           "scope": "window",
+           "tags": [
+@@ -1141,7 +1141,7 @@
+           "type": "string",
+           "scope": "window",
+           "description": "%configuration.tsserver.useSyntaxServer%",
+-          "default": "auto",
++          "default": "never",
+           "enum": [
+             "always",
+             "never",
+@@ -1155,7 +1155,7 @@
+         },
+         "typescript.tsserver.maxTsServerMemory": {
+           "type": "number",
+-          "default": 3072,
++          "default": 512,
+           "markdownDescription": "%configuration.tsserver.maxTsServerMemory%",
+           "scope": "window"
+         },
+--- a/extensions/typescript-language-features/src/tsServer/serverProcess.electron.ts
++++ b/extensions/typescript-language-features/src/tsServer/serverProcess.electron.ts
+@@ -292,6 +292,17 @@
+ 				stdio: useIpc ? ['pipe', 'pipe', 'pipe', 'ipc'] : undefined,
+ 			});
+ 
++		if (process.platform === 'qnx') {
++			let diagnostics = '';
++			childProcess.stderr?.on('data', chunk => {
++				diagnostics = (diagnostics + chunk.toString()).slice(-4096);
++			});
++			childProcess.once('exit', code => {
++				if (code && diagnostics) {
++					console.error('[tsserver]', diagnostics);
++				}
++			});
++		}
+ 		return useIpc ? new IpcChildServerProcess(childProcess) : new StdioChildServerProcess(childProcess);
+ 	}
+ }

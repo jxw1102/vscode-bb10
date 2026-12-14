@@ -1,0 +1,25 @@
+diff --git a/util/basictypes.h b/util/basictypes.h
+--- a/util/basictypes.h
++++ b/util/basictypes.h
+@@ -33,7 +33,9 @@
+ typedef short               int16;
+ // TODO(mbelshe) Remove these type guards.  These are
+ //               temporary to avoid conflicts with npapi.h.
+-#ifndef _INT32
++#if defined(__QNXNTO__)
++typedef int32_t int32;
++#elif !defined(_INT32)
+ #define _INT32
+ typedef int                 int32;
+ #endif
+@@ -56,7 +58,9 @@
+ typedef unsigned short     uint16;
+ // TODO(mbelshe) Remove these type guards.  These are
+ //               temporary to avoid conflicts with npapi.h.
+-#ifndef _UINT32
++#if defined(__QNXNTO__)
++typedef uint32_t uint32;
++#elif !defined(_UINT32)
+ #define _UINT32
+ typedef unsigned int       uint32;
+ #endif

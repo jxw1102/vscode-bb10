@@ -1,0 +1,12 @@
+diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
+--- a/ui/base/BUILD.gn
++++ b/ui/base/BUILD.gn
+@@ -580,7 +580,7 @@
+     deps += [ "//ui/events" ]
+   }
+ 
+-  if (use_aura && (is_linux || is_chromeos)) {
++  if (use_aura && (is_linux || is_chromeos || is_qnx)) {
+     sources += [ "resource/resource_bundle_auralinux.cc" ]
+   }
+ 

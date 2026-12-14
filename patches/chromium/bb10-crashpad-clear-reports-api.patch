@@ -1,0 +1,12 @@
+diff --git a/components/crash/core/app/crashpad.cc b/components/crash/core/app/crashpad.cc
+--- a/components/crash/core/app/crashpad.cc
++++ b/components/crash/core/app/crashpad.cc
+@@ -19,7 +19,7 @@
+ void GetReports(std::vector<Report>* reports) {}
+ void RequestSingleCrashUpload(const std::string& local_id) {}
+ absl::optional<base::FilePath> GetCrashpadDatabasePath() { return absl::nullopt; }
+-void ClearReportsBetween(base::Time begin, base::Time end) {}
++void ClearReportsBetween(const base::Time& begin, const base::Time& end) {}
+ namespace internal {
+ bool PlatformCrashpadInitialization(
+     bool initial_client, bool browser_process, bool embedded_handler,

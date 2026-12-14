@@ -1,0 +1,66 @@
+diff --git a/extensions/browser/api/system_cpu/BUILD.gn b/extensions/browser/api/system_cpu/BUILD.gn
+--- a/extensions/browser/api/system_cpu/BUILD.gn
++++ b/extensions/browser/api/system_cpu/BUILD.gn
+@@ -28,6 +28,10 @@
+     sources += [ "cpu_info_provider_fuchsia.cc" ]
+   }
+ 
++  if (is_qnx) {
++    sources += [ "cpu_info_provider_qnx.cc" ]
++  }
++
+   if (is_mac) {
+     sources += [ "cpu_info_provider_mac.cc" ]
+   }
+diff --git a/extensions/browser/api/system_cpu/cpu_info_provider_qnx.cc b/extensions/browser/api/system_cpu/cpu_info_provider_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/extensions/browser/api/system_cpu/cpu_info_provider_qnx.cc
+@@ -0,0 +1,47 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "extensions/browser/api/system_cpu/cpu_info_provider.h"
++
++#include <sys/neutrino.h>
++#include <time.h>
++
++#include <algorithm>
++#include <cstdint>
++#include <vector>
++
++#include "base/numerics/safe_conversions.h"
++
++namespace extensions {
++
++bool CpuInfoProvider::QueryCpuTimePerProcessor(
++    std::vector<api::system_cpu::ProcessorInfo>* infos) {
++  // Process manager threads 1 through N are the idle threads for cores 0
++  // through N-1.
++  std::vector<uint64_t> idle_times(infos->size());
++  for (size_t core = 0; core < infos->size(); ++core) {
++    const int clock = ClockId(SYSMGR_PID, base::checked_cast<int>(core + 1));
++    if (clock == -1 || ClockTime(clock, nullptr, &idle_times[core]) == -1)
++      return false;
++  }
++
++  uint64_t uptime;
++  if (ClockTime(CLOCK_MONOTONIC, nullptr, &uptime) == -1)
++    return false;
++
++  constexpr double kNanosecondsPerMillisecond = 1000000.0;
++  for (size_t core = 0; core < infos->size(); ++core) {
++    const uint64_t idle = std::min(uptime, idle_times[core]);
++    auto& usage = (*infos)[core].usage;
++    usage.idle = idle / kNanosecondsPerMillisecond;
++    usage.total = uptime / kNanosecondsPerMillisecond;
++    // The per-core idle clocks do not split busy time into user and kernel
++    // execution. Store the combined busy time in the user field.
++    usage.user = (uptime - idle) / kNanosecondsPerMillisecond;
++    usage.kernel = 0;
++  }
++  return true;
++}
++
++}  // namespace extensions

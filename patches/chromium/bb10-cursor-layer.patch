@@ -1,0 +1,481 @@
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -181,7 +181,65 @@
+   }
+ }
+ 
++static int64_t GestureTime(screen_event_t event) {
++  const int64_t now = base::TimeTicks::Now().since_origin().InMilliseconds();
++  long long stamp = 0;
++  if (screen_get_event_property_llv(event, SCREEN_PROPERTY_TIMESTAMP, &stamp))
++    return now;
++  return QnxGestureTime(stamp, base::Time::Now().InMillisecondsSinceUnixEpoch(), now);
++}
++
++void QnxScreenEventSource::QueueWheel(WheelBatch next) {
++  if (!wheel_.Append(next)) {
++    FlushWheel();
++    wheel_ = next;
++  }
++}
++
++void QnxScreenEventSource::FlushWheel() {
++  if (!wheel_.pending())
++    return;
++  const WheelBatch batch = wheel_;
++  wheel_ = {};
++  const gfx::Point point(batch.x, batch.y);
++  MouseWheelEvent event(gfx::Vector2d(batch.dx, batch.dy), point, point,
++                        base::TimeTicks::Now(), EF_PRECISION_SCROLLING_DELTA, 0);
++  auto target = window_manager_->SetDispatchTarget(batch.window);
++  DispatchEvent(&event);
++}
++
++static bool PadMouseEnabled() {
++  const char* mode = getenv("BB10_PAD_MOUSE");
++  return mode && mode[0] == '1';
++}
++
++void QnxScreenEventSource::PositionCursor() {
++  auto* active = window_manager_->GetFirstWindow();
++  if (!active || !active->screen_window())
++    return;
++  int rw, rh, ow, oh;
++  QnxScreenGetRenderSize(&rw, &rh);
++  QnxScreenGetOutputSize(&ow, &oh);
++  cursor_.Move(active->group_name(), pad_.x() * ow / rw,
++               pad_.y() * oh / rh, ow > 720);
++}
++
+ void QnxScreenEventSource::PollEvents() {
++  const bool enabled = foreground_ && PadMouseEnabled();
++  if (enabled != mouse_enabled_) {
++    mouse_enabled_ = enabled;
++    if (enabled) {
++      PositionCursor();
++    } else {
++      cursor_.Hide();
++      pending_hover_ = false;
++      pad_.Cancel();
++      if (pad_down_) {
++        pad_down_ = false;
++        PadMouse(EF_LEFT_MOUSE_BUTTON, false);
++      }
++    }
++  }
+   if (classic_ && foreground_ && !joystick_session_) {
+     auto* active = window_manager_->GetFirstWindow();
+     if (active && active->screen_window()) {
+@@ -212,6 +270,8 @@
+     base::MarkQnxProcessPumpActive();
+ 
+     int domain = bps_event_get_domain(event);
++    if (domain != screen_get_domain())
++      FlushWheel();
+     if (domain == screen_get_domain()) {
+       screen_event_t se = screen_event_get_event(event);
+       int type = SCREEN_EVENT_NONE;
+@@ -268,7 +328,7 @@
+           foreground_ = visible;
+           if (!visible) {
+             swipe_.Reset();
+-            unnamed_keypad_id_ = -1;
++            unnamed_keypad_ids_.clear();
+             if (joystick_session_) {
+               screen_destroy_session(joystick_session_);
+               joystick_session_ = nullptr;
+@@ -344,19 +404,21 @@
+     }
+   }
+ 
++  FlushWheel();
++  if (pending_hover_ && base::TimeTicks::Now().since_origin().InMilliseconds() -
++                            last_hover_ms_ >= 16)
++    PadMouse(0, false);
++
+   // Toolbar updates are composited in PresentCanvas (single present path).
+   // RepaintToolbar() posted a second screen_post_window every 4ms and caused
+   // flicker that worsened during navigation.
+ }
+ 
+-static bool PadMouseEnabled() {
+-  const char* mode = getenv("BB10_PAD_MOUSE");
+-  return mode && mode[0] == '1';
+-}
+-
+ void QnxScreenEventSource::ProcessEvent(screen_event_t ev) {
+   int type = SCREEN_EVENT_NONE;
+   screen_get_event_property_iv(ev, SCREEN_PROPERTY_TYPE, &type);
++  if (type != SCREEN_EVENT_MTOUCH_MOVE)
++    FlushWheel();
+   switch (type) {
+     case SCREEN_EVENT_MTOUCH_TOUCH:
+     case SCREEN_EVENT_MTOUCH_MOVE:
+@@ -386,7 +448,7 @@
+     case SCREEN_EVENT_NONE:
+       break;
+     case SCREEN_EVENT_KEYBOARD:
+-      pad_.Key(base::TimeTicks::Now().since_origin().InMilliseconds());
++      pad_.Key(GestureTime(ev));
+       ProcessKeyboardEvent(ev);
+       break;
+     default:
+@@ -409,6 +471,15 @@
+   base::MarkQnxProcessPumpActive();
+   const auto now = base::TimeTicks::Now();
+   const int64_t ms = now.since_origin().InMilliseconds();
++  if (mouse_enabled_ && foreground_)
++    PositionCursor();
++  // Coalesce only idle hover. Button edges and dragging are never delayed.
++  if (!button && !pad_down_ && ms - last_hover_ms_ < 16) {
++    pending_hover_ = true;
++    return;
++  }
++  last_hover_ms_ = ms;
++  pending_hover_ = false;
+   const gfx::Point point(pad_.x(), pad_.y());
+   const EventType type = button ? (down ? ET_MOUSE_PRESSED : ET_MOUSE_RELEASED)
+                                : (pad_down_ ? ET_MOUSE_DRAGGED : ET_MOUSE_MOVED);
+@@ -447,25 +518,30 @@
+       return false;
+     // The unnamed Passport surface starts beyond the 1440px LCD.
+     if (type == SCREEN_EVENT_MTOUCH_TOUCH && located && pos[1] >= 1456)
+-      unnamed_keypad_id_ = id;
+-    if (unnamed_keypad_id_ != id)
++      unnamed_keypad_ids_.insert(id);
++    if (!unnamed_keypad_ids_.count(id))
+       return false;
+     if (type == SCREEN_EVENT_MTOUCH_RELEASE)
+-      unnamed_keypad_id_ = -1;
++      unnamed_keypad_ids_.erase(id);
+   }
+   if (!foreground_ || !PadMouseEnabled() || (!located && type != SCREEN_EVENT_MTOUCH_RELEASE)) {
+     pad_.Cancel();
+     return true;
+   }
+   using Action = QnxPadPointer::Action;
+-  auto now = base::TimeTicks::Now().since_origin().InMilliseconds();
+   if (type == SCREEN_EVENT_MTOUCH_TOUCH) {
+-    pad_.Begin(id, pos[0], pos[1], now);
++    pad_.Begin(id, pos[0], pos[1], GestureTime(ev));
+   } else if (type == SCREEN_EVENT_MTOUCH_MOVE) {
+-    if (pad_.Move(id, pos[0], pos[1]) == Action::kMotion)
++    const Action action = pad_.Move(id, pos[0], pos[1]);
++    if (action == Action::kMotion) {
++      FlushWheel();
+       PadMouse(0, false);
++    } else if (action == Action::kScroll) {
++      base::MarkQnxProcessPumpActive();
++      QueueWheel({nullptr, pad_.x(), pad_.y(), pad_.wheel_x(), pad_.wheel_y(), true});
++    }
+   } else {
+-    Action action = pad_.End(id, now);
++    Action action = pad_.End(id, GestureTime(ev));
+     if (action == Action::kTap || action == Action::kContext) {
+       int button = action == Action::kTap ? EF_LEFT_MOUSE_BUTTON : EF_RIGHT_MOUSE_BUTTON;
+       PadMouse(0, false);
+@@ -525,7 +601,7 @@
+   const auto now = base::TimeTicks::Now();
+   if (getenv("BB10_CODE_TOUCH_SCROLL")) {
+     using Result = QnxScreenSwipe::Result;
+-    const auto ms = now.since_origin().InMilliseconds();
++    const auto ms = GestureTime(ev);
+     Result result = Result::kTouch;
+     if (et == ET_TOUCH_PRESSED)
+       swipe_.Begin(tid, x, y, ms);
+@@ -538,15 +614,15 @@
+     if (result == Result::kStartWheel || result == Result::kWheel) {
+       const gfx::Point point(swipe_.x(), swipe_.y());
+       if (result == Result::kStartWheel) {
++        FlushWheel();
+         TouchEvent cancel(ET_TOUCH_CANCELLED, point, now, details);
+         DispatchEvent(&cancel);
+       }
+-      MouseWheelEvent wheel(gfx::Vector2d(0, swipe_.delta()), point, point,
+-                            now, EF_PRECISION_SCROLLING_DELTA, 0);
+-      DispatchEvent(&wheel);
++      QueueWheel({window, swipe_.x(), swipe_.y(), 0, swipe_.delta(), false});
+       return;
+     }
+   }
++  FlushWheel();
+   TouchEvent touch(et, gfx::Point(x, y), now, details);
+   DispatchEvent(&touch);
+ }
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.h
+@@ -4,13 +4,16 @@
+ #ifndef UI_OZONE_PLATFORM_QNX_SCREEN_QNX_SCREEN_EVENT_SOURCE_H_
+ #define UI_OZONE_PLATFORM_QNX_SCREEN_QNX_SCREEN_EVENT_SOURCE_H_
+ 
++#include <set>
+ #include <screen/screen.h>
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/timer/timer.h"
+ #include "ui/events/platform/platform_event_source.h"
++#include "ui/ozone/platform/qnx_screen/qnx_cursor_layer.h"
+ #include "ui/ozone/platform/qnx_screen/qnx_pad_pointer.h"
+ #include "ui/ozone/platform/qnx_screen/qnx_shift_state.h"
++#include "ui/ozone/platform/qnx_screen/qnx_wheel_batch.h"
+ 
+ namespace ui {
+ 
+@@ -30,12 +33,21 @@
+   void RepaintToolbar();
+   void PadMouse(int button, bool down);
+   bool ProcessKeypad(screen_event_t event, int type);
++  void PositionCursor();
++  using WheelBatch = QnxWheelBatch<screen_window_t>;
++  void QueueWheel(WheelBatch next);
++  void FlushWheel();
++  WheelBatch wheel_;
++  QnxCursorLayer cursor_;
++  bool mouse_enabled_ = false;
++  bool pending_hover_ = false;
++  int64_t last_hover_ms_ = 0;
+   QnxPadPointer pad_;
+   QnxScreenSwipe swipe_;
+   bool pad_down_ = false;
+   bool classic_ = false;
+   bool foreground_ = true;
+-  int unnamed_keypad_id_ = -1;
++  std::set<int> unnamed_keypad_ids_;
+   screen_session_t keypad_session_ = nullptr;
+   screen_session_t joystick_session_ = nullptr;
+   int pad_clicks_ = 0;
+--- /dev/null
++++ b/ui/ozone/platform/qnx_screen/qnx_cursor_layer.h
+@@ -0,0 +1,178 @@
++#ifndef UI_OZONE_PLATFORM_QNX_SCREEN_QNX_CURSOR_LAYER_H_
++#define UI_OZONE_PLATFORM_QNX_SCREEN_QNX_CURSOR_LAYER_H_
++
++#include <pthread.h>
++#include <screen/screen.h>
++#include <cerrno>
++#include <cstdio>
++#include <cstring>
++
++namespace ui {
++
++// Only the worker touches this Screen context. It has a one-position mailbox:
++// an editor paint or a slow display post cannot create a cursor backlog.
++class QnxCursorLayer {
++ public:
++  QnxCursorLayer() = default;
++  QnxCursorLayer(const QnxCursorLayer&) = delete;
++  QnxCursorLayer& operator=(const QnxCursorLayer&) = delete;
++  ~QnxCursorLayer() {
++    if (started_) {
++      pthread_mutex_lock(&lock_);
++      stop_ = true;
++      pthread_cond_signal(&changed_);
++      pthread_mutex_unlock(&lock_);
++      pthread_join(thread_, nullptr);
++    }
++    pthread_cond_destroy(&changed_);
++    pthread_mutex_destroy(&lock_);
++  }
++
++  void Move(const char* group, int x, int y, bool large) {
++    if (!started_) {
++      if (!group || !*group || failed_)
++        return;
++      snprintf(group_, sizeof(group_), "%s", group);
++      large_ = large;
++      if (pthread_create(&thread_, nullptr, &Run, this)) {
++        failed_ = true;
++        return;
++      }
++      started_ = true;
++    }
++    if (shown_ && x == last_x_ && y == last_y_)
++      return;
++    shown_ = true;
++    last_x_ = x;
++    last_y_ = y;
++    Publish(x, y, true);
++  }
++  void Hide() {
++    if (shown_) {
++      shown_ = false;
++      Publish(0, 0, false);
++    }
++  }
++
++ private:
++  void Publish(int x, int y, bool visible) {
++    pthread_mutex_lock(&lock_);
++    x_ = x;
++    y_ = y;
++    visible_ = visible;
++    pending_ = true;
++    pthread_cond_signal(&changed_);
++    pthread_mutex_unlock(&lock_);
++  }
++  static void* Run(void* arg) {
++    auto* self = static_cast<QnxCursorLayer*>(arg);
++    self->DrawLoop();
++    if (self->window_)
++      screen_destroy_window(self->window_);
++    if (self->ctx_)
++      screen_destroy_context(self->ctx_);
++    return nullptr;
++  }
++  // Rasterize the arrow once with straight-alpha coverage and a dark rim.
++  static bool Inside(float x, float y) {
++    constexpr int xs[] = {2, 30, 18, 26, 19, 11, 2};
++    constexpr int ys[] = {2, 25, 25, 39, 42, 28, 37};
++    bool inside = false;
++    for (int i = 0, j = 6; i < 7; j = i++) {
++      if ((ys[i] > y) != (ys[j] > y) &&
++          x < xs[i] + (xs[j] - xs[i]) * (y - ys[i]) / (ys[j] - ys[i]))
++        inside = !inside;
++    }
++    return inside;
++  }
++  bool Init() {
++    if (screen_create_context(&ctx_, SCREEN_APPLICATION_CONTEXT) ||
++        screen_create_window_type(&window_, ctx_, SCREEN_CHILD_WINDOW) ||
++        screen_join_window_group(window_, group_))
++      return false;
++    constexpr char id[] = "code-pointer";
++    screen_set_window_property_cv(window_, SCREEN_PROPERTY_ID_STRING, sizeof(id)-1, id);
++    auto prop = [this](int key, int value) {
++      return screen_set_window_property_iv(window_, key, &value) == 0;
++    };
++    int size[] = {32, 44};
++    int display[] = {large_ ? 20 : 14, large_ ? 28 : 20};
++    if (!prop(SCREEN_PROPERTY_VISIBLE, 0) ||
++        !prop(SCREEN_PROPERTY_SENSITIVITY, SCREEN_SENSITIVITY_NEVER) ||
++        !prop(SCREEN_PROPERTY_FORMAT, SCREEN_FORMAT_RGBA8888) ||
++        !prop(SCREEN_PROPERTY_USAGE, SCREEN_USAGE_READ | SCREEN_USAGE_WRITE) ||
++        !prop(SCREEN_PROPERTY_TRANSPARENCY, SCREEN_TRANSPARENCY_SOURCE_OVER) ||
++        !prop(SCREEN_PROPERTY_ZORDER, 110) ||
++        screen_set_window_property_iv(window_, SCREEN_PROPERTY_BUFFER_SIZE, size) ||
++        screen_set_window_property_iv(window_, SCREEN_PROPERTY_SIZE, display) ||
++        screen_set_window_property_iv(window_, SCREEN_PROPERTY_SOURCE_SIZE, size) ||
++        screen_create_window_buffers(window_, 1))
++      return false;
++    prop(SCREEN_PROPERTY_ALPHA_MODE, SCREEN_NON_PRE_MULTIPLIED_ALPHA);
++    void* memory = nullptr;
++    int stride = 0;
++    if (screen_get_window_property_pv(window_, SCREEN_PROPERTY_RENDER_BUFFERS,
++                                      reinterpret_cast<void**>(&buffer_)) ||
++        screen_get_buffer_property_pv(buffer_, SCREEN_PROPERTY_POINTER, &memory) ||
++        !memory || screen_get_buffer_property_iv(buffer_, SCREEN_PROPERTY_STRIDE, &stride) ||
++        stride < 128)
++      return false;
++    for (int y = 0; y < 44; ++y) {
++      for (int x = 0; x < 32; ++x) {
++        auto* pixel = static_cast<unsigned char*>(memory) + y * stride + 4 * x;
++        int hits = 0;
++        for (int i = 0; i < 4; ++i)
++          for (int j = 0; j < 4; ++j)
++            hits += Inside(x + (i + .5f) / 4, y + (j + .5f) / 4);
++        const bool core = Inside(x-1, y) && Inside(x+2, y) &&
++                          Inside(x, y-1) && Inside(x, y+2);
++        pixel[0] = pixel[1] = pixel[2] = core ? 255 : 20;
++        pixel[3] = hits * 255 / 16;
++      }
++    }
++    return true;
++  }
++  void DrawLoop() {
++    if (!Init()) {
++      fprintf(stderr, "QNX: cursor layer creation failed (%d)\n", errno);
++      return;
++    }
++    bool shown = false;
++    while (true) {
++      pthread_mutex_lock(&lock_);
++      while (!pending_ && !stop_)
++        pthread_cond_wait(&changed_, &lock_);
++      const bool done = stop_;
++      int visible = visible_;
++      int pos[] = {x_ - 1, y_ - 1};
++      pending_ = false;
++      pthread_mutex_unlock(&lock_);
++      if (done)
++        break;
++      if (visible)
++        screen_set_window_property_iv(window_, SCREEN_PROPERTY_POSITION, pos);
++      if (visible != shown) {
++        screen_set_window_property_iv(window_, SCREEN_PROPERTY_VISIBLE, &visible);
++        shown = visible;
++      }
++      int dirty[] = {0, 0, 32, 44};
++      if (screen_post_window(window_, buffer_, 1, dirty, 0))
++        fprintf(stderr, "QNX: cursor post failed (%d)\n", errno);
++    }
++  }
++  pthread_mutex_t lock_ = PTHREAD_MUTEX_INITIALIZER;
++  pthread_cond_t changed_ = PTHREAD_COND_INITIALIZER;
++  pthread_t thread_{};
++  bool started_ = false, failed_ = false, shown_ = false;
++  int last_x_ = 0, last_y_ = 0;
++  bool stop_ = false, visible_ = false, pending_ = false;
++  int x_ = 0, y_ = 0;
++  char group_[64] = {};
++  bool large_ = false;
++  screen_context_t ctx_ = nullptr;
++  screen_window_t window_ = nullptr;
++  screen_buffer_t buffer_ = nullptr;
++};
++
++}  // namespace ui
++#endif
+--- /dev/null
++++ b/ui/ozone/platform/qnx_screen/qnx_wheel_batch.h
+@@ -0,0 +1,51 @@
++#ifndef UI_OZONE_PLATFORM_QNX_SCREEN_QNX_WHEEL_BATCH_H_
++#define UI_OZONE_PLATFORM_QNX_SCREEN_QNX_WHEEL_BATCH_H_
++
++#include <cstdint>
++
++namespace ui {
++
++// Only merge consecutive movement in one BPS poll. A reversal must reach
++// the view separately, especially when it is already at a scroll boundary.
++template <class Window>
++struct QnxWheelBatch {
++  Window window{};
++  int x = 0, y = 0;
++  int dx = 0, dy = 0;
++  bool keypad = false;
++
++  bool pending() const { return dx || dy; }
++  bool Append(const QnxWheelBatch& next) {
++    if (!pending()) {
++      *this = next;
++      return true;
++    }
++    if (window != next.window || keypad != next.keypad ||
++        x != next.x || y != next.y ||
++        !Compatible(dx, next.dx) || !Compatible(dy, next.dy))
++      return false;
++    dx += next.dx;
++    dy += next.dy;
++    return true;
++  }
++
++ private:
++  static bool Compatible(int a, int b) {
++    if ((a < 0) != (b < 0) || (a == 0) != (b == 0))
++      return false;
++    const int64_t total = static_cast<int64_t>(a) + b;
++    return total >= -512 && total <= 512;
++  }
++};
++
++// Screen uses realtime nanoseconds. Map the age onto the UI clock so queued
++// gestures keep their duration. Ignore incompatible or stale clock values.
++inline int64_t QnxGestureTime(int64_t stamp_ns, int64_t wall_ms, int64_t now_ms) {
++  if (stamp_ns <= 0)
++    return now_ms;
++  const int64_t age = wall_ms - stamp_ns / 1000000;
++  return age >= 0 && age <= 60000 && age <= now_ms ? now_ms - age : now_ms;
++}
++
++}  // namespace ui
++#endif

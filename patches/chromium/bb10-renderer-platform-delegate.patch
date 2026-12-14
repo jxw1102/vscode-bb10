@@ -1,0 +1,41 @@
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -198,6 +198,8 @@
+ 
+   if (is_linux || is_chromeos) {
+     sources += [ "renderer_main_platform_delegate_linux.cc" ]
++  } else if (is_qnx) {
++    sources += [ "renderer_main_platform_delegate_qnx.cc" ]
+   }
+ 
+   if (is_mac) {
+diff --git a/content/renderer/renderer_main_platform_delegate_qnx.cc b/content/renderer/renderer_main_platform_delegate_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/content/renderer/renderer_main_platform_delegate_qnx.cc
+@@ -0,0 +1,24 @@
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/renderer/renderer_main_platform_delegate.h"
++
++#include "base/logging.h"
++
++namespace content {
++
++RendererMainPlatformDelegate::RendererMainPlatformDelegate(
++    const MainFunctionParams&) {}
++
++RendererMainPlatformDelegate::~RendererMainPlatformDelegate() = default;
++
++void RendererMainPlatformDelegate::PlatformInitialize() {}
++
++void RendererMainPlatformDelegate::PlatformUninitialize() {}
++
++bool RendererMainPlatformDelegate::EnableSandbox() {
++  LOG(ERROR) << "The BB10 renderer sandbox is unavailable.";
++  return false;
++}
++
++}  // namespace content

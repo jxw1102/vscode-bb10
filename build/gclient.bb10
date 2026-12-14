@@ -1,0 +1,32 @@
+solutions = [
+    {
+        "name": "src",
+        "url": "https://github.com/sw7ft/chromium-for-bb10.git@c564cf29ec74e01fbafcabba31a1fc5b51741a4b",
+        "managed": False,
+        "custom_deps": {
+            # V8 is pinned and patched separately.
+            "src/v8": None,
+        },
+        "custom_vars": {
+            "checkout_configuration": "small",
+            "checkout_libei": False,
+            "checkout_pgo_profiles": False,
+        },
+    },
+    {
+        "name": "src/electron",
+        "url": "https://github.com/electron/electron.git@b70b76e97f17e81fbde69dc69a6535a033220f29",
+        "managed": False,
+        "custom_deps": {
+            # Node.js is pinned and patched separately.
+            "src/third_party/electron_node": None,
+        },
+        "custom_vars": {
+            "apply_patches": False,
+            "checkout_chromium": False,
+            "checkout_pgo_profiles": False,
+        },
+    },
+]
+target_os = ["linux"]
+target_os_only = True

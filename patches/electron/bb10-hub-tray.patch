@@ -1,0 +1,295 @@
+diff --git a/BUILD.gn b/BUILD.gn
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -548,6 +548,7 @@
+       "shell/browser/notifications/notification_presenter_qnx.h",
+       "shell/browser/ui/file_dialog_qnx.cc",
+       "shell/browser/ui/message_box_qnx.cc",
++      "shell/browser/ui/tray_icon_qnx.cc",
+       "shell/common/application_info_qnx.cc",
+       "shell/common/language_util_qnx.cc",
+       "shell/common/platform_util_qnx.cc",
+diff --git a/shell/browser/notifications/notification.h b/shell/browser/notifications/notification.h
+--- a/shell/browser/notifications/notification.h
++++ b/shell/browser/notifications/notification.h
+@@ -29,6 +29,7 @@
+   std::u16string msg;
+   std::string tag;
+   bool silent;
++  bool retain_on_activation = false;
+   GURL icon_url;
+   SkBitmap icon;
+   bool has_reply;
+diff --git a/shell/browser/notifications/notification_presenter_qnx.cc b/shell/browser/notifications/notification_presenter_qnx.cc
+--- a/shell/browser/notifications/notification_presenter_qnx.cc
++++ b/shell/browser/notifications/notification_presenter_qnx.cc
+@@ -86,9 +86,11 @@
+ 
+   std::string item_id_;
+   bool awaiting_response_ = false;
++  bool retain_on_activation_ = false;
+ };
+ 
+ void NotificationQnx::Show(const NotificationOptions& options) {
++  retain_on_activation_ = options.retain_on_activation;
+   item_id_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
+   item_id_.erase(std::remove(item_id_.begin(), item_id_.end(), '-'),
+                  item_id_.end());
+@@ -174,6 +176,11 @@
+ void NotificationQnx::Activate() {
+   if (is_dismissed())
+     return;
++  if (retain_on_activation_) {
++    if (delegate())
++      delegate()->NotificationClick();
++    return;
++  }
+   set_is_dismissed(true);
+   ClearHubItem();
+   NotificationClicked();
+diff --git a/shell/browser/ui/tray_icon_qnx.cc b/shell/browser/ui/tray_icon_qnx.cc
+new file mode 100644
+--- /dev/null
++++ b/shell/browser/ui/tray_icon_qnx.cc
+@@ -0,0 +1,191 @@
++// Use of this source code is governed by the MIT license that can be
++// found in the LICENSE file.
++
++#include "shell/browser/ui/tray_icon.h"
++
++#include <memory>
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/uuid.h"
++#include "shell/browser/electron_browser_client.h"
++#include "shell/browser/native_window.h"
++#include "shell/browser/notifications/notification.h"
++#include "shell/browser/notifications/notification_delegate.h"
++#include "shell/browser/notifications/notification_presenter.h"
++#include "shell/browser/window_list.h"
++#include "shell/common/application_info.h"
++#include "ui/gfx/image/image.h"
++#include "ui/views/controls/menu/menu_runner.h"
++#include "ui/views/widget/widget.h"
++
++namespace electron {
++
++namespace {
++
++NativeWindow* GetVisibleWindow() {
++  NativeWindow* visible = nullptr;
++  for (auto* window : WindowList::GetWindows()) {
++    if (window->IsFocused())
++      return window;
++    if (window->IsVisible())
++      visible = window;
++  }
++  return visible;
++}
++
++class HubItem : public NotificationDelegate {
++ public:
++  void SetActivate(base::RepeatingClosure activate) {
++    activate_ = std::move(activate);
++  }
++
++  ~HubItem() { Dismiss(); }
++
++  void Show(NotificationOptions options) {
++    Dismiss();
++    auto* browser_client = ElectronBrowserClient::Get();
++    auto* presenter = browser_client ? browser_client->GetNotificationPresenter()
++                                     : nullptr;
++    if (!presenter)
++      return;
++    notification_ = presenter->CreateNotification(
++        this, base::Uuid::GenerateRandomV4().AsLowercaseString());
++    notification_->Show(options);
++  }
++
++  void Dismiss() {
++    auto item = std::move(notification_);
++    notification_.reset();
++    if (item) {
++      item->set_delegate(nullptr);
++      item->Dismiss();
++    }
++  }
++
++  void NotificationClick() override {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
++                                                              activate_);
++  }
++
++ private:
++  base::RepeatingClosure activate_;
++  base::WeakPtr<Notification> notification_;
++};
++
++class TrayIconQnx final : public TrayIcon {
++ public:
++  TrayIconQnx() {
++    shortcut_.SetActivate(base::BindRepeating(&TrayIconQnx::ActivateShortcut,
++                                              weak_factory_.GetWeakPtr()));
++    balloon_.SetActivate(base::BindRepeating(&TrayIconQnx::ActivateBalloon,
++                                             weak_factory_.GetWeakPtr()));
++  }
++
++  void SetImage(const gfx::Image&) override {
++    if (!published_) {
++      published_ = true;
++      UpdateShortcut();
++    }
++  }
++
++  void SetToolTip(const std::string& tooltip) override {
++    if (tooltip_ == tooltip)
++      return;
++    tooltip_ = tooltip;
++    if (published_)
++      UpdateShortcut();
++  }
++
++  void SetContextMenu(raw_ptr<ElectronMenuModel> model) override {
++    CloseContextMenu();
++    menu_ = model ? model->GetWeakPtr() : base::WeakPtr<ElectronMenuModel>();
++  }
++
++  void DisplayBalloon(const BalloonOptions& balloon) override {
++    NotificationOptions options;
++    options.title = balloon.title;
++    options.msg = balloon.content;
++    options.silent = balloon.no_sound;
++    balloon_.Show(std::move(options));
++    NotifyBalloonShow();
++  }
++
++  void RemoveBalloon() override {
++    balloon_.Dismiss();
++    NotifyBalloonClosed();
++  }
++
++  void Focus() override {
++    if (auto* window = GetVisibleWindow())
++      window->Focus(true);
++  }
++
++  void PopUpContextMenu(const gfx::Point& position,
++                        base::WeakPtr<ElectronMenuModel> menu) override {
++    if (!menu)
++      menu = menu_;
++    if (!menu)
++      return;
++    auto* window = GetVisibleWindow();
++    if (!window)
++      return;
++    auto* widget = views::Widget::GetWidgetForNativeWindow(window->GetNativeWindow());
++    if (!widget)
++      return;
++    CloseContextMenu();
++    const gfx::Point anchor = position.IsOrigin()
++                                  ? widget->GetWindowBoundsInScreen().CenterPoint()
++                                  : position;
++    runner_ = std::make_unique<views::MenuRunner>(menu.get(),
++                                                 views::MenuRunner::CONTEXT_MENU);
++    runner_->RunMenuAt(widget, nullptr, gfx::Rect(anchor, gfx::Size(1, 1)),
++                       views::MenuAnchorPosition::kTopLeft,
++                       ui::MENU_SOURCE_NONE);
++  }
++
++  void CloseContextMenu() override { runner_.reset(); }
++
++ private:
++  void UpdateShortcut() {
++    NotificationOptions options;
++    options.title = base::UTF8ToUTF16(GetApplicationName());
++    options.subtitle = base::UTF8ToUTF16(tooltip_);
++    options.retain_on_activation = true;
++    shortcut_.Show(std::move(options));
++  }
++
++  void ActivateShortcut() {
++    auto alive = weak_factory_.GetWeakPtr();
++    NotifyClicked();
++    if (alive && menu_) {
++      Focus();
++      if (alive)
++        PopUpContextMenu(gfx::Point(), menu_);
++    }
++  }
++
++  void ActivateBalloon() {
++    NotifyBalloonClicked();
++  }
++
++  std::unique_ptr<views::MenuRunner> runner_;
++  base::WeakPtr<ElectronMenuModel> menu_;
++  std::string tooltip_;
++  bool published_ = false;
++  HubItem shortcut_;
++  HubItem balloon_;
++  base::WeakPtrFactory<TrayIconQnx> weak_factory_{this};
++};
++
++}  // namespace
++
++TrayIcon* TrayIcon::Create(absl::optional<UUID>) {
++  return new TrayIconQnx();
++}
++
++}  // namespace electron
+diff --git a/shell/browser/api/electron_api_tray.cc b/shell/browser/api/electron_api_tray.cc
+--- a/shell/browser/api/electron_api_tray.cc
++++ b/shell/browser/api/electron_api_tray.cc
+@@ -349,6 +349,12 @@
+     }
+   }
+ 
++#if BUILDFLAG(IS_QNX)
++  tray_icon_->CloseContextMenu();
++  popup_menu_.Reset();
++  if (!menu.IsEmpty())
++    popup_menu_.Reset(args->isolate(), menu.ToV8());
++#endif
+   tray_icon_->PopUpContextMenu(
+       pos, menu.IsEmpty() ? nullptr : menu->model()->GetWeakPtr());
+ }
+@@ -357,6 +363,9 @@
+   if (!CheckAlive())
+     return;
+   tray_icon_->CloseContextMenu();
++#if BUILDFLAG(IS_QNX)
++  popup_menu_.Reset();
++#endif
+ }
+ 
+ void Tray::SetContextMenu(gin_helper::ErrorThrower thrower,
+@@ -364,6 +373,10 @@
+   if (!CheckAlive())
+     return;
+   gin::Handle<Menu> menu;
++#if BUILDFLAG(IS_QNX)
++  tray_icon_->CloseContextMenu();
++  popup_menu_.Reset();
++#endif
+   if (arg->IsNull()) {
+     menu_.Reset();
+     tray_icon_->SetContextMenu(nullptr);
+diff --git a/shell/browser/api/electron_api_tray.h b/shell/browser/api/electron_api_tray.h
+--- a/shell/browser/api/electron_api_tray.h
++++ b/shell/browser/api/electron_api_tray.h
+@@ -110,6 +110,9 @@
+   bool CheckAlive();
+ 
+   v8::Global<v8::Value> menu_;
++#if BUILDFLAG(IS_QNX)
++  v8::Global<v8::Value> popup_menu_;
++#endif
+   std::unique_ptr<TrayIcon> tray_icon_;
+ };
+ 
