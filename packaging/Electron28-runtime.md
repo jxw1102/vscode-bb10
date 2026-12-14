@@ -10,7 +10,7 @@ The original BB10 port code is MIT licensed. See [LICENSE.bb10](native/runtime/L
 
 1. Copy your Electron app into `native/runtime/resources/app/` with its `package.json` and main script. Alternatively place a packaged `app.asar` and its unpacked dependencies in `native/runtime/resources/`.
 2. Optionally add an 86×86 PNG as `native/icon.png`.
-3. With Python 3.9 or later and Docker running, change the example metadata below and run the command from this directory. The script uses the BB10 NDK image `delaya73/bbndk:latest` by default. Set `BB10_NDK_IMAGE` to use a local equivalent.
+3. With Python 3.9 or later and Docker running, change the example metadata below and run the command from this directory. Set `BB10_NDK_IMAGE` to override the default BlackBerry 10 NDK image.
 
 ```sh
 python3 package-bb10.py native MyApp.bar --id org.example.myapp \

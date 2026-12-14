@@ -1,24 +1,64 @@
-# Electron on BlackBerry 10
+# Visual Studio Code for BlackBerry 10
 
-The Passport development BAR bundles Code - OSS 1.88.1, Electron 28.2.0 and local editor assets for ARMv7 BB10. It draws the desktop workbench using Chromium and QNX Screen.
+<img src="packaging/Code.png" alt="Code app icon" width="88" align="right">
 
-## License
+**Code** is an unofficial native port of [Code - OSS 1.88.1](https://github.com/microsoft/vscode/tree/1.88.1) for BlackBerry 10. Edit files offline on your Passport, use Git and the integrated terminal, or connect over SSH to work on a project on another computer.
 
-The original BlackBerry 10 port code and patches are available under the [MIT License](LICENSE). Upstream code and bundled components retain their own licenses and copyright notices. Both the Electron runtime archive and Code BAR include the port license at `native/runtime/LICENSE.bb10`.
+The desktop workbench runs on **Electron 28.2.0** for ARMv7 QNX. The `Code.bar` package includes the editor, runtime and local assets. You can also [package Electron separately](#electron-28-runtime) for other BB10 applications.
+
+## Get started on a Passport
+
+This development build targets a rooted BlackBerry Passport. The BB10 application sandbox applies, but Chromium’s renderer sandbox is unavailable. **Only open trusted projects and install trusted extensions.**
+
+1. Copy your [locally built](#build-and-verification) `out/Code.bar` to the phone. Run `barinstall.sh /path/to/Code.bar` on the phone with the actual file path.
+2. Open **Code** from the home screen. A fresh window shows the Welcome page. A restored workspace can reopen your previous editors.
+3. Choose **File → Open Folder** for a local project or [connect to a remote host](#work-over-ssh). To start with a single file, choose **File → New Text File** and then **File → Save**.
+
+## Work over SSH
+
+The bundled Open Remote – SSH extension opens remote folders in the same window. The host needs a matching Code - OSS server. See [server setup and verification](#opening-an-ssh-folder) for the Apple silicon Mac build.
+
+1. Tap the remote indicator in the lower left and select **Add New SSH Host...**. Enter `user@host` or `user@host:port`.
+2. Tap **Connect**. To reconnect later, open the Command Palette and run **Remote-SSH: Connect to Host...**.
+3. Verify the host fingerprint, sign in and choose **File → Open Folder**. Search, terminal commands and workspace extensions run on the remote machine.
+
+## Keyboard and touch controls
+
+| Action | How to use it |
+| --- | --- |
+| Open the Command Palette | Tap **Ctrl**, then **Shift** on the control strip, then press **P**. |
+| Switch between typing and mouse control | Tap the icon between **→** and **Home**. A blue mouse icon indicates mouse mode. |
+| Move the pointer | In mouse mode, slide a finger across the Passport keyboard or use the Classic trackpad. |
+| Click or right-click | In mouse mode, tap the Passport keyboard with one finger to click or two fingers to right-click. |
+| Scroll | Swipe the touchscreen, or slide two fingers across the Passport keyboard in mouse mode. |
+
+## Offline editing and extensions
+
+Local editing, project search, Git and the integrated terminal work without a network connection. Code includes Git and curl. If you have BerryCore installed, choose **Terminal → Select Default Profile → BerryCore** and open a new terminal to use its tools.
+
+Search Open VSX in the Extensions view when online. Offline, use `@installed` or `@builtin`, or run **Extensions: Install from VSIX** for a local package. Extensions must support Code 1.88.1. Native modules also need compatible QNX builds.
+
+## Build and verification
+
+The current target is Code - OSS 1.88.1 on Electron 28.2.0. Earlier builds ran on a Passport. Recent desktop tests use macOS equivalents for native components, so they cannot confirm phone performance, gestures or QNX networking.
+
+Start with [source integration](#source-integration), the [Electron build](#electron-build) and the [Code - OSS workbench](#code---oss-workbench). Once you have staged the runtime and editor, run the following from the repository root.
+
+```sh
+build/package-electron28.sh --code-oss-only
+shasum -a 256 -c out/Code.bar.sha256
+```
+
+The packager checks the ARM executables, package identity, icon, workbench checksums, BB10 input support and bundled SSH extension before replacing `out/Code.bar`. Increment the build number for each device update.
 
 ## Electron 28 runtime
 
 Run `build/package-electron28.sh --runtime-only` to create the ARMv7 runtime archive at `out/electron-28.2.0-bb10-armv7.tar.gz`. It includes a generic launcher, libraries, assets, licenses and the BAR packaging script. See the [runtime instructions](packaging/Electron28-runtime.md). Run `python3 build/check-electron28-runtime.py` after packaging both artifacts to compare the engine and common assets.
 
-## Passport development build
+## Development notes
 
-Use the locally built `out/Code.bar` with the rooted Passport installer `barinstall.sh`. To package the staged runtime and editor, run `build/package-electron28.sh --code-oss-only`. The script sets the 4 MiB main stack reservation in the staged executable. Increment the build number for each device update.
-
-Before replacing the previous BAR, the packager checks the ARM executables, package identity, icon, workbench checksums, BB10 input support and bundled SSH extension. Run `shasum -a 256 -c out/Code.bar.sha256` to check the resulting file. To inspect an archived package locally, run `python3 build/check-code-bar.py out/Code.bar 45` with its corresponding build number.
-
-**Use only trusted local files and extensions.** The BB10 application sandbox applies. This development launcher uses Chromium's `--no-sandbox` because the BB10 renderer sandbox is unavailable. GPU work runs inside the browser process so EGL can access the QNX Screen window. The launcher limits V8 to the baseline compiler for older testing runtimes. Builds 21 and 22 keep that limit. The optimized runtime uses normal V8 tiering when development assertions are disabled.
-
-Open the top-left menu and choose **File → New Text File** or **File → Open File**. Use **File → Save** to save. The default directory is the application's private data directory. A fresh empty window shows the Welcome page by default. A restored workspace can open its previous editors instead. Settings can change `workbench.startupEditor` and `files.simpleDialog.enable`.
+<details>
+<summary>Editor defaults, controls and offline tests</summary>
 
 The TypeScript extension defaults to one full language server with a 512 MiB heap limit. Automatic downloads of type definitions are off by default. Local type definitions remain available. The staging script adapts the bundled TypeScript cache path for QNX. The Open and Save dialogs, editor defaults, startup services and TypeScript extension changes are tracked in the 1.88.1 patches under [patches/code-oss](patches/code-oss/).
 
@@ -48,6 +88,10 @@ In build 25, a dedicated thread positions the pointer in a QNX Screen child wind
 
 Extension search uses the [Open VSX adapter](https://github.com/eclipse-openvsx/openvsx/wiki/Using-Open-VSX-in-VS-Code) and requires network access. Use `@builtin` or `@installed` for local searches and **Extensions: Install from VSIX** for local packages. Extensions that require a newer API or native binaries for another operating system may not run.
 
+From build 47, Code can show an extension README even when the gallery manifest request fails. For ordinary gallery results, Code waits up to 800 ms before opening Details independently. A late manifest adds Features without reloading the README. Run `python3 build/check-gallery.py out/Code.bar` on macOS to test normal, failed and delayed responses using a local gallery.
+
+</details>
+
 ### Opening an SSH folder
 
 The Code BAR includes [Open Remote – SSH 0.6.2](https://open-vsx.org/extension/jeanp413/open-remote-ssh) as a built-in extension. The [staging helper](build/bb10_remote_ssh.py) verifies the pinned VSIX, preserves the MIT license and adapts the commands to use one window. It uses the JavaScript SSH backend. The client does not need BerryCore for this workflow.
@@ -72,6 +116,9 @@ python3 build/check-remote-ssh.py out/Code.bar
 The workbench test loads the extension extracted from the BAR into an isolated Mac workbench. It adds a target through the Remote menu, restarts Code and checks the host picker. The bootstrap test launches a disposable copy of the Mac server twice and checks that the process and listening port stay the same. The full SSH test uses a temporary OpenSSH listener on 127.0.0.1 with disposable keys and a pinned test host key. It uses the target parser and SSH extension extracted from the BAR. Two separate Code sessions open the same temporary Git workspace, save edits, search for the file and run Git in a terminal with a server-only environment marker. Each session also launches a JavaScript calculation on the host. The test checks both paused source locations, local variables, a watch value and the completed output from the remote Node executable. Both sessions must use the same Code server process. These Mac tests leave the phone untouched. They do not exercise QNX networking, the BB10 input path or interactive sign-in.
 
 The installer stages the server under `~/.vscode-server-oss/bin/<commit>` without replacing an existing installation. The extension starts it on demand over SSH. No public server port is required beyond SSH. Other host platforms need their own matching server. The stock VSCodium 1.88.1.24104 Linux x64 package has a different commit. Keep server validation set to strict.
+
+<details>
+<summary>Passport test history</summary>
 
 ### On-device verification
 
@@ -102,6 +149,8 @@ The BB10 staging step iterates the xterm color cube directly in the terminal and
 Build 1.88.1.17 on the Passport restored a JavaScript file, displayed numeric method suggestions, accepted an edit through BB10 Control and saved it through the File menu. The saved 94-byte file matched the text after closing and reopening the tab. See [IntelliSense](out/CodeOSS-1.88.1-IntelliSense.jpg) and [the reopened file](out/CodeOSS-1.88.1-reopened.jpg).
 
 Allow around two minutes for initial extension activation. The editor can pause during startup. Full extension compatibility, network-isolated operation and long-running stability remain unverified. The Welcome page previously showed a service worker registration error.
+
+</details>
 
 ## Bring-up versions
 
@@ -164,6 +213,9 @@ build/run-builder.sh ninja -C out/BB10 electron:electron_app
 
 GN generated the Electron QNX build graph, including the POSIX entry point and the QNX libuv event adapter. Ninja built the vendored Node.js libuv and c-ares archives and the Perfetto base target for ARMv7/QNX. The FFmpeg build uses Chromium's ARM codec source lists and applies BlackBerry 10 SDK capability overrides. The ARM shared library exports decoder and demuxer entry points. The C++ header overlay builds in the Electron worktree and leaves the shared SDK untouched. It resolved the observed ICU, JSONCPP, and Googletest compilation errors. The BB10 bootstrap disables Chromium HTTP Negotiate authentication because the SDK lacks GSSAPI. The packaged Electron 28 executable runs Code - OSS on the Passport. The current build arguments disable development assertions and debug symbols for the next runtime build.
 
+<details>
+<summary>Historical toolchain experiments</summary>
+
 ### Chromium 150 toolchain
 
 The Electron 43 workspace starts from the complete shallow Chromium snapshot, Electron, and Node.js at their pinned revisions. [The checkout script](build/prepare-electron43-checkout.sh) creates an isolated workspace with the expected `src/electron` and `src/third_party/electron_node` paths. The [gclient configuration](build/gclient.43-bb10) uses the upstream Electron dependency graph. After the dependency sync and upstream patch hooks complete, [the BB10 patch script](build/apply-electron43-patches.sh) imports Berry's Screen sources and applies the modern QNX patches. [Electron build instructions](https://www.electronjs.org/docs/latest/development/build-instructions-gn)
@@ -213,6 +265,8 @@ The [Chromium 150 child launcher](patches/chromium/150-bb10-child-fd-map.patch) 
 The [shared-memory patch](patches/chromium/150-bb10-shared-memory.patch) prefers `/dev/shmem` for renderer IPC regions. Temporary backing objects are created exclusively with close-on-exec descriptors, including the read-only companion descriptor. A host probe transferred an unlinked region and verified that the child could read it but could not map it writable. The QNX probe cross-linked and still needs a Passport run. [QNX shared-memory filesystem](https://www.qnx.com/developers/docs/6.5.0SP1/neutrino/user_guide/fsystems.html)
 
 The [Chromium 150 IPC descriptor patch](patches/chromium/150-bb10-ipc-fds.patch) uses BB10 Unix-domain stream sockets to pass descriptors between processes. It marks received descriptors close-on-exec and closes them if ancillary data was truncated. Both this patch and the [Berry Mojo credential patch](patches/chromium/bb10-mojo-peer-credentials.patch) use `getpeereid()` to check the peer's effective user ID. Chromium 150 reports that PID credentials are unavailable when requested on BB10. A host probe passed peer credential and descriptor transfer checks. Its ARMv7/QNX executable still needs a Passport run. [QNX Unix-domain sockets](https://qnx.com/developers/docs/6.3.2/neutrino/lib_ref/u/unix_proto.html) · [QNX peer credential API](https://qnx.com/developers/docs/6.6.0_anm11_wf10/com.qnx.doc.neutrino.lib_ref/topic/g/getpeereid.html)
+
+</details>
 
 ## Code - OSS workbench
 
@@ -284,6 +338,9 @@ Shared workspaces can use `qnx` overrides in `tasks.json` for commands, options,
 
 The terminal profile picker detects the Passport’s `/bin/sh` when the firmware has no `/etc/shells`. The same shell is used when the application has no login shell. [Terminal shell patch](patches/code-oss/1.88.1-bb10-terminal-shell.patch)
 
+<details>
+<summary>Historical workbench experiments</summary>
+
 ### Code - OSS 1.150.0 payload
 
 Use Node.js 24.22.3 and pnpm 12.16.0 from the upstream lockfiles. The [1.150.0 QNX Gulp task](patches/code-oss/1.150.0-bb10-payload.patch) packages the minified desktop workbench, built-in extensions, and application metadata independently of the Electron download. Run these commands from the patched Code - OSS 1.150.0 checkout.
@@ -309,6 +366,8 @@ The [QNX task configuration patch](patches/code-oss/1.150.0-bb10-task-platform.p
 
 The [offline workbench probe](probe/workbench-offline.cjs) runs through `--extensionTestsPath` in a local workspace. Set `BB10_WORKBENCH_TEST_ROOT` to that folder's path when opening multiple folders. It checks editor saves, file search, an extension panel that loads a local script, and integrated terminal execution. These checks passed with stock Electron 43.8.13 on macOS and the workbench proxy pointed at a closed loopback port. A Passport run should report `BB10_CODE_OSS_OFFLINE_OK` when all four checks pass.
 
+</details>
+
 ### Kerberos proxy authentication
 
 The [MIT Kerberos build](build/build-krb5.sh) cross-compiles the client GSSAPI libraries, TLS and PKINIT plugins, and ticket tools including `kinit`. It takes the MIT 1.22.3 release archive and a BB10 build of OpenSSL with static libraries and generated headers. The [Kerberos addon builder](build/build-node-kerberos.sh) links Code - OSS 1.150.0's `kerberos` 2.1.1 module against those libraries. Pass `--kerberos-addon` with that binary to the payload stager to replace the host module, and pass `--kerberos` with the Kerberos install directory to [Electron staging](build/stage-electron.py). [MIT Kerberos release](https://web.mit.edu/kerberos/krb5-1.22/) · [kinit reference](https://web.mit.edu/kerberos/krb5-1.22/doc/user/user_commands/kinit.html)
@@ -323,6 +382,9 @@ ln -s "$PWD/out/krb5-bb10-app-runtime/include" \
 ```
 
 The [Berry Chromium HTTP Negotiate patch](patches/chromium/bb10-http-negotiate.patch) takes the same Kerberos headers. For that build, set `use_kerberos = true` and set `bb10_kerberos_include_dir` to the absolute path to the `include` directory. The active Berry bootstrap build uses its original feature settings.
+
+<details>
+<summary>Packaging history and runtime diagnostics</summary>
 
 ## BlackBerry packages
 
@@ -488,3 +550,20 @@ The Electron probe loads a local HTML file, starts a renderer with context isola
 The [physical keyboard patch](patches/chromium/bb10-physical-keyboard.patch) lets both Chromium ports dispatch Screen's function keys, modifier keys, keypad Enter, and other action keys. It uses USB scan codes to recover action keys when Screen does not provide a recognized symbol and carries repeat and lock states into Chromium events. It handles AltGr separately and uses a valid key cap to recover Ctrl shortcuts that Screen delivers as ASCII control bytes. The keyboard probe shows the translated key, physical code, modifiers, and repeat state. [QNX Screen event properties](https://www.qnx.com/developers/docs/6.6.0.update/com.qnx.doc.screen/topic/manual/screen_event_property_types.html)
 
 The Electron smoke probe checks the preload's reported sandbox and context-isolation state, rejects access to the Node filesystem module, and checks for Node globals in the page. It passed on macOS with stock Electron 28.2.0 and rejected a host run with the renderer sandbox disabled. The Screen and libuv probes cross-linked for ARM32/QNX. The Passport still needs to run the probes and verify kernel-enforced renderer isolation, physical keyboard input, and memory use.
+
+</details>
+
+## License
+
+The original BlackBerry 10 port code and patches are available under the [MIT License](LICENSE). Upstream code and bundled components retain their own licenses and copyright notices. Both the Electron runtime archive and Code BAR include the port license at `native/runtime/LICENSE.bb10`.
+
+## Credits
+
+Special thanks to **sw7ft** for [Berry Browser’s Chromium port](https://github.com/sw7ft/chromium-for-bb10). Electron 28 on BlackBerry 10 builds on that Chromium 120 tree, including its QNX Screen graphics backend and its BB10 patches for V8 and Skia.
+
+Several other community projects made this port possible.
+
+- **luka-dev** provided the [QNX ARMv7 Rust target and standard library patches](https://github.com/luka-dev/qnx65-armv7-toolchain/tree/baa45224f18ae6b13c2e9c77c6663bb8181eb6a1/rust) used to build ripgrep for workspace search.
+- **BerryFarm** developed [Berry Much OS](https://github.com/BerryFarm/berrymuch). **sw7ft** continued that work with [BerryCore](https://github.com/sw7ft/BerryCore), whose command-line tools Code can use through its optional terminal profile.
+
+[CyberBerry](https://www.patreon.com/cw/CyberBerry)’s VNC client inspired Code’s on-screen modifier keys, and its Android compatibility work informed how Code reads gestures from the Passport’s touch-sensitive keyboard. Its GCC 14.3.0 cross-toolchain compiles Electron and the native BB10 helpers.

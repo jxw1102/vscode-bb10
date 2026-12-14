@@ -111,7 +111,7 @@ build/build-process-list.sh "$scratch/bb10-process-list"
 "$cross_bin-gcc" -std=c11 -D_QNX_SOURCE \
     -Wall -Wextra -Werror -O2 packaging/bb10-node.c -o "$scratch/node"
 sips -z 86 86 packaging/Code.png --out "$scratch/code-icon.png" >/dev/null
-package_app Code.bar "$code_id" 'Code' 1.88.1 46 'CyberBerry' \
+package_app Code.bar "$code_id" 'Code' 1.88.1 49 'CyberBerry' \
     'Code brings the Visual Studio Code experience to BlackBerry 10. Built on Code – OSS and adapted for the BlackBerry keyboard, it puts a familiar editor, Git and an integrated terminal in your pocket.' \
     --uri-scheme code-oss --uri-target "$code_id.uri" \
     --app "$code_app" --icon "$scratch/code-icon.png" --tools out/git-bb10-http2 \
@@ -121,6 +121,6 @@ package_app Code.bar "$code_id" 'Code' 1.88.1 46 'CyberBerry' \
 if ! "$code_oss_only"; then
     "$cross_bin-gcc" -std=c11 -D_QNX_SOURCE -Wall -Wextra -Werror -O2 packaging/electron-launcher.c -o "$scratch/launcher"
     electron_id=org.codeoss.bb10.electron28
-    package_app Electron28BB10.bar "$electron_id" 'Electron 28' 28.2.0 1 'Code OSS BB10' '' \
+    package_app Electron28BB10.bar "$electron_id" 'Electron 28' 28.2.0 1 'CyberBerry' '' \
         --uri-scheme electron-bb10 --uri-target "$electron_id.uri"
 fi

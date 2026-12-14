@@ -1,8 +1,9 @@
 """Mac integration test of the BAR's real resolver with an isolated loopback OpenSSH instance."""
 from pathlib import Path
-import json, os, pwd, shutil, signal, socket, subprocess as sp, sys, tempfile, time, zipfile
+import json, os, pwd, shutil, signal, socket, subprocess as sp, sys, tempfile, time
 
-electron = Path('.work/host-electron/Electron.app/Contents/MacOS/Electron').resolve()
+from host_code188 import electron, extract_app
+
 user = pwd.getpwuid(os.getuid()).pw_name
 assert os.getuid() != 0
 with tempfile.TemporaryDirectory(prefix='bb-ssh-', dir=Path.home()) as tmp:
@@ -13,24 +14,9 @@ with tempfile.TemporaryDirectory(prefix='bb-ssh-', dir=Path.home()) as tmp:
     test = root/'test'
     for path in (folder, home, test, root/'profile/User'):
         path.mkdir(parents=True)
-    sp.run(['cp','-cR','.work/CodeOSS-qnx-app',app],check=True)
-    prefix = 'native/runtime/resources/app/'
+    switches = extract_app(sys.argv[1] if len(sys.argv)>1 else 'out/Code.bar', app)
+    product = json.loads((app/'product.json').read_text())
     extension = 'extensions/jeanp413.open-remote-ssh/'
-    with zipfile.ZipFile(sys.argv[1] if len(sys.argv)>1 else 'out/Code.bar') as bar:
-        product = json.loads(bar.read(prefix+'product.json'))
-        launcher = bar.read('native/launcher')
-        switches = ['--force-disable-user-env','--no-sandbox','--in-process-gpu']
-        assert b'--disable-threaded-compositing' not in launcher
-        for switch in switches:
-            assert switch.encode()+b'\0' in launcher, switch
-        for member in bar.namelist():
-            include = member.startswith((prefix+extension, prefix+'extensions/cyberberry.berrycore/'))
-            include |= member in (prefix+'out/vs/workbench/workbench.desktop.main.js', prefix+'product.json')
-            if include and not member.endswith('/'):
-                dest = app/member[len(prefix):]
-                assert dest.resolve().is_relative_to(app.resolve())
-                dest.parent.mkdir(parents=True,exist_ok=True)
-                dest.write_bytes(bar.read(member))
     assert product['version']=='1.88.1'
     relative = Path('.vscode-server-oss/bin')/product['commit']
     assert relative == Path('.vscode-server-oss/bin/e170252f762678dec6ca2cc69aba1570769a5d39')

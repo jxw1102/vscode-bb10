@@ -174,6 +174,8 @@ def main():
             adapt_save_all(stage)
             from bb10_vsix import adapt_vsix
             adapt_vsix(stage)
+            from bb10_gallery import adapt_gallery
+            adapt_gallery(stage)
             adapt_bb10_typescript(stage)
             configure_open_vsx(stage)
             apply_code_icon(stage)

@@ -26,8 +26,14 @@ def verify(bar, version, icon):
             require(descriptor.findtext('{*}' + key) == expected, 'Unexpected descriptor ' + key)
         if int(version) >= 46:
             license_file = Path(__file__).resolve().parents[1] / 'LICENSE'
-            require(archive.read('native/runtime/LICENSE.bb10') == license_file.read_bytes(),
-                    'Missing or incorrect BB10 port license')
+            notice = archive.read('native/runtime/LICENSE.bb10')
+            current = license_file.read_bytes()
+            if int(version) == 48:
+                # The build 48 archive used a different copyright attribution.
+                archived = '120cb373c763b960c3f2c9a4b627b1b4f221129c7e1ac9aaf42d6d2f80f9bdbc'
+                require(hashlib.sha256(notice).hexdigest() == archived, 'Incorrect archived license')
+            else:
+                require(notice == current, 'Incorrect BB10 port license')
         if icon:
             require(archive.read('native/icon.png') == icon.read_bytes(), 'Incorrect Code icon')
         launcher = archive.read('native/launcher')
