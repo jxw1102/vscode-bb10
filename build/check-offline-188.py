@@ -9,7 +9,38 @@ import sys
 import tempfile
 import zipfile
 
-from host_code188 import electron, extract_app, write_task_fixture
+from host_code188 import electron, extract_app, write_task_fixture, setup_debug_project
+
+def configure_berrycore_task(app, root, profile, folder):
+    # Simulate the shared tools directory and a previously accepted prompt in
+    # this disposable profile. No system or phone tools are used.
+    tools = root/'berrycore'
+    (tools/'bin').mkdir(parents=True)
+    command = tools/'bin/bb-task-tool'
+    command.write_text("""#!/bin/sh
+set -eu
+test "$NATIVE_TOOLS/bin/bb-task-tool" = "$0"
+test "$QCONF_OVERRIDE" = task-setting
+exec node "$@"
+""")
+    command.chmod(0o700)
+    extension = app/'extensions/cyberberry.berrycore'
+    template = extension/'profile.json'
+    template.write_text(template.read_text().replace('/accounts/1000/shared/misc/berrycore',str(tools)))
+    js = extension/'extension.cjs'
+    code = js.read_text()
+    start = 'exports.activate = context => {'
+    assert code.count(start) == 1
+    js.write_text(code.replace(start, "exports.activate = async context => { await context.globalState.update('trustedSharedTools', true);"))
+    (profile/'User').mkdir(parents=True,exist_ok=True)
+    (profile/'User/settings.json').write_text(json.dumps({'terminal.integrated.defaultProfile.osx':'BerryCore'}))
+    tasks = folder/'.vscode/tasks.json'
+    config = json.loads(tasks.read_bytes())
+    task = config['tasks'][0]
+    task['command'] = command.name
+    task['options']['env']['QCONF_OVERRIDE'] = 'task-setting'
+    tasks.write_text(json.dumps(config))
+
 
 with tempfile.TemporaryDirectory(dir='/tmp',prefix='bb-local-') as name:
     root = Path(name)
@@ -19,9 +50,48 @@ with tempfile.TemporaryDirectory(dir='/tmp',prefix='bb-local-') as name:
     for d in (folder, test, root/'home'):
         d.mkdir(parents=True)
     switches = extract_app(sys.argv[1] if len(sys.argv)>1 else 'out/Code.bar', app)
+    # Check rendered preview content independently of the extension command.
+    package = json.loads((app/'package.json').read_text())
+    package['main'] = './preview.cjs'
+    (app/'package.json').write_text(json.dumps(package))
+    (app/'preview.cjs').write_text(r'''const {app}=require('electron');
+const fs=require('node:fs');
+if(process.env.BB10_LOCAL_PHASE==='edit') app.once('browser-window-created',(_,win)=>{
+  const page=win.webContents;
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  (async()=>{
+    for(const title of ['Offline preview','Updated preview','Detached','Reopened preview']){
+
+      while(!page.isDestroyed()){
+        const previews=page.mainFrame.frames.filter(frame=>frame.url.startsWith('vscode-webview:'));
+        let rendered=title==='Detached' && previews.length===0;
+        for(const frame of previews){
+          try {
+            const result=await frame.executeJavaScript(`(()=>{
+              const doc=document.querySelector('iframe#active-frame')?.contentDocument;
+              return [doc?.querySelector('h1')?.textContent,doc?.querySelector('img')?.naturalWidth];
+            })()`);
+            const expected=title==='Reopened preview'?'Offline preview':title;
+            if(result[0]?.trim()===expected && result[1]>0)rendered=true;
+          } catch { /* The preview frame is replaced while loading. */ }
+        }
+        if(rendered){
+          fs.writeFileSync(__dirname+'/../'+title,'passed');
+          break;
+        }
+        await wait(100);
+      }
+    }
+  })().catch(error=>{console.error(error);app.exit(1);});
+});
+require('./out/main');
+''')
+    (folder/'notes.md').write_text('# Offline preview\n\n![Code](./local%20image.png)\n')
+    shutil.copy('packaging/Code-titlebar.png',folder/'local image.png')
     (test/'package.json').write_text(json.dumps(dict(name='bb-local-check',publisher='local',version='0.0.1',
         engines={'vscode':'^1.88.1'})))
     shutil.copy('build/check-offline-188.cjs',test/'check.cjs')
+    shutil.copy('build/check-search-editor.cjs',test/'search.cjs')
     shutil.copy('build/check-workspace-task.cjs',test/'task.cjs')
     # Generate a universal local extension. No registry or npm access is needed.
     manifest = dict(name='local-lines', publisher='bbfixture', version='1.0.0',
@@ -52,13 +122,13 @@ exports.activate = context => {
   const total = subtotal + 2;
   return total;
 }
-require('fs').writeFileSync('result.json',JSON.stringify({total:calculate(20),electron:process.versions.electron,exe:process.execPath,version:process.version}));
+require('fs').writeFileSync('result.json',JSON.stringify({total:calculate(20),platform:process.env.BB_DEBUG_PLATFORM,electron:process.versions.electron,exe:process.execPath,version:process.version}));
 ''')
     (folder/'tsconfig.json').write_text('{"compilerOptions":{"strict":true,"noEmit":true}}')
     (folder/'math.ts').write_text('export function double(n: number) { return n * 2; }\n')
     (folder/'main.ts').write_text('import { double } from "./math";\nconst result = double("2");\n')
     write_task_fixture(folder)
-    (folder/".gitignore").write_text("/build input.txt\n")
+    (folder/".gitignore").write_text("/build input.txt\n/.vscode/tasks.json\n")
     for args in [['init','-q'],['add','.'],['-c','user.name=Test','-c','user.email=test@localhost',
         '-c','commit.gpgsign=false','commit','-qm','Initial']]:
         sp.run(['git',*args],check=True,cwd=folder)
@@ -72,12 +142,26 @@ require('fs').writeFileSync('result.json',JSON.stringify({total:calculate(20),el
     env['PATH']=str(root/'bin')+':'+env['PATH']
     for phase in ('edit','reopen','debug'):
         rules = '(version 1)(allow default)(deny network-outbound (remote ip "*:*"))'
+        profile = root/('user-'+phase)
+        if phase=='reopen':
+            # Exercise QNX task selection in the temporary Mac app. Leave the shell
+            # command builder, platform lookup and quoting tables from the BAR intact.
+            workbench = app/'out/vs/workbench/workbench.desktop.main.js'
+            data = workbench.read_bytes()
+            registration = b'case"darwin":P=1;break;case"linux":P=2;break;default:P=D.platform}this._taskService.registerTaskSystem'
+            assert data.count(registration) == 1
+            workbench.write_bytes(data.replace(registration, registration.replace(b'P=1', b'P=4')))
+            write_task_fixture(folder, kind='shell')
+            configure_berrycore_task(app, root, profile, folder)
         if phase=='debug':
+            workbench.write_bytes(data)
+            write_task_fixture(folder)
+            (folder/'build input.txt').write_text('status\n  ready\n')
+            setup_debug_project(app, folder)
             # The Node inspector communicates with the adapter over loopback.
             rules += '(allow network-outbound (remote tcp "localhost:*"))'
             shutil.copy('build/check-debug-workbench.cjs',test/'check.cjs')
         env['BB10_LOCAL_PHASE']=phase
-        profile = root/('user-'+phase)
         result=sp.run(['sandbox-exec','-p',rules,
             electron,*switches,'--user-data-dir='+str(profile),'--extensions-dir='+str(root/'extensions'),
             '--extensionDevelopmentPath='+str(test),'--extensionTestsPath='+str(test/'check.cjs'),
@@ -88,7 +172,7 @@ require('fs').writeFileSync('result.json',JSON.stringify({total:calculate(20),el
         assert 'syncInstalledExtensionWithGallery' not in result.stdout, 'Duplicate VSIX gallery lookup'
         result.check_returncode()
         assert (root/phase).read_text()=='passed'
-        if phase=='edit':
+        if phase in ('edit','reopen'):
             assert (folder/'build input.txt').read_text()=='status\n  ready\n'
         if phase=='debug':
             result_data=json.loads((folder/'result.json').read_text())

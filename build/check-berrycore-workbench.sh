@@ -72,5 +72,5 @@ exports.run = async () => {
   } finally {shell.dispose();}
 };
 JS
-BB10_PROFILE_TEST="${2:-}" .work/host-electron/Electron.app/Contents/MacOS/Electron "$d/app" --user-data-dir="$d/user" --extensions-dir="$d/extensions" --extensionDevelopmentPath="$d/test" --extensionTestsPath="$d/test/check.cjs" --skip-welcome --skip-release-notes --disable-updates --disable-workspace-trust --disable-telemetry
+BB10_PROFILE_TEST="${2:-}" .work/host-electron/Electron.app/Contents/MacOS/Electron --app="$d/app" --user-data-dir="$d/user" --extensions-dir="$d/extensions" --extensionDevelopmentPath="$d/test" --extensionTestsPath="$d/test/check.cjs" --skip-welcome --skip-release-notes --disable-updates --disable-workspace-trust --disable-telemetry "$d/folder"
 test -e "$d/shell-ok"

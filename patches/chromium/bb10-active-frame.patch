@@ -1,0 +1,52 @@
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -316,17 +316,14 @@
+         }
+         case NAVIGATOR_WINDOW_ACTIVE:
+         case NAVIGATOR_WINDOW_STATE: {
+-          // The app moved between foreground (FULLSCREEN), the multitask card
+-          // (THUMBNAIL), and fully covered (INVISIBLE). Only FULLSCREEN is
+-          // actually visible; thumbnail/invisible should throttle the page so
+-          // rAF/timers/compositing stop burning the Krait cores in the
+-          // background. Forward as a simple visible/hidden bit. groupid is
+-          // set when a shortcut opened a second Screen window.
+-          navigator_window_state_t st = navigator_event_get_window_state(event);
+-          bool visible = (st == NAVIGATOR_WINDOW_FULLSCREEN) ||
+-                         (code == NAVIGATOR_WINDOW_ACTIVE);
+-          foreground_ = visible;
+-          if (!visible) {
++          // Navigator snapshots the composited window for the Active Frame.
++          // Keep the page drawable in thumbnail mode, but release all input.
++          const auto st = code == NAVIGATOR_WINDOW_ACTIVE
++                              ? NAVIGATOR_WINDOW_FULLSCREEN
++                              : navigator_event_get_window_state(event);
++          foreground_ = st == NAVIGATOR_WINDOW_FULLSCREEN;
++          const bool visible = foreground_ || st == NAVIGATOR_WINDOW_THUMBNAIL;
++          if (!foreground_) {
+             swipe_.Reset();
+             unnamed_keypad_ids_.clear();
+             if (joystick_session_) {
+@@ -345,7 +342,7 @@
+           if (auto cb = GetQnxScreenVisibilityCallback())
+             cb(visible);
+           if (auto cb = GetQnxScreenActiveGroupCallback())
+-            cb(group, visible);
++            cb(group, foreground_);
+           break;
+         }
+         case NAVIGATOR_KEYBOARD_STATE:
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h
+@@ -26,10 +26,8 @@
+ void SetQnxScreenExitCallback(QnxScreenExitCallback cb);
+ QnxScreenExitCallback GetQnxScreenExitCallback();
+ 
+-// Fired on Navigator window-state changes: visible=true when the app is the
+-// foreground full-screen window, false when it is thumbnailed (multitask card)
+-// or fully covered. Used to mark the page hidden so rAF/timers/compositing
+-// throttle while backgrounded (CPU/battery back to the foreground app).
++// A full-screen window and its Active Frame both need drawable content.
++// Only throttle the page once Navigator reports that it is fully hidden.
+ using QnxScreenVisibilityCallback = void (*)(bool visible);
+ void SetQnxScreenVisibilityCallback(QnxScreenVisibilityCallback cb);
+ QnxScreenVisibilityCallback GetQnxScreenVisibilityCallback();

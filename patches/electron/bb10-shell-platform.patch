@@ -12,10 +12,9 @@ diff --git a/BUILD.gn b/BUILD.gn
    }
 diff --git a/shell/common/platform_util_qnx.cc b/shell/common/platform_util_qnx.cc
 new file mode 100644
-index 0000000..27dc62c
 --- /dev/null
 +++ b/shell/common/platform_util_qnx.cc
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,211 @@
 +// Use of this source code is governed by the MIT license that can be
 +// found in the LICENSE file.
 +
@@ -23,10 +22,12 @@ index 0000000..27dc62c
 +
 +#include <bps/bps.h>
 +#include <bps/navigator.h>
++#include <bps/navigator_invoke.h>
 +#include <bps/soundplayer.h>
 +#include <stdio.h>
 +#include <time.h>
 +
++#include <atomic>
 +#include <utility>
 +
 +#include "base/containers/span.h"
@@ -36,6 +37,7 @@ index 0000000..27dc62c
 +#include "base/logging.h"
 +#include "base/strings/strcat.h"
 +#include "base/task/thread_pool.h"
++#include "base/time/time.h"
 +#include "base/uuid.h"
 +#include "net/base/filename_util.h"
 +#include "shell/common/platform_util_internal.h"
@@ -59,6 +61,55 @@ index 0000000..27dc62c
 +    bps_free(message);
 +  bps_shutdown();
 +  return error;
++}
++
++// The worker's BPS channel is separate from the UI input channel. Wait for
++// Navigator to acknowledge delivery without blocking the browser UI thread.
++std::string OpenBrowserOnChannel(const std::string& uri) {
++  if (navigator_request_events(0) != BPS_SUCCESS)
++    return "Could not receive a BlackBerry Browser delivery receipt";
++  navigator_invoke_invocation_t* request = nullptr;
++  if (navigator_invoke_invocation_create(&request) != BPS_SUCCESS)
++    return "Could not create a BlackBerry Browser request";
++
++  static std::atomic<unsigned> sequence{1};
++  const auto id = std::to_string(sequence.fetch_add(1, std::memory_order_relaxed));
++  const bool sent =
++      navigator_invoke_invocation_set_id(request, id.c_str()) == BPS_SUCCESS &&
++      navigator_invoke_invocation_set_target(request, "sys.browser") == BPS_SUCCESS &&
++      navigator_invoke_invocation_set_action(request, "bb.action.OPEN") == BPS_SUCCESS &&
++      navigator_invoke_invocation_set_uri(request, uri.c_str()) == BPS_SUCCESS &&
++      navigator_invoke_invocation_send(request) == BPS_SUCCESS;
++  navigator_invoke_invocation_destroy(request);
++  if (!sent)
++    return "Could not open the link in BlackBerry Browser";
++
++  const auto deadline = base::TimeTicks::Now() + base::Seconds(10);
++  for (;;) {
++    const auto remaining = deadline - base::TimeTicks::Now();
++    if (remaining <= base::TimeDelta())
++      return "BlackBerry Browser delivery could not be confirmed";
++    bps_event_t* event = nullptr;
++    if (bps_get_event(&event, remaining.InMillisecondsRoundedUp()) != BPS_SUCCESS)
++      return "Could not read the BlackBerry Browser delivery receipt";
++    if (!event || bps_event_get_domain(event) != navigator_get_domain() ||
++        bps_event_get_code(event) != NAVIGATOR_INVOKE_TARGET_RESULT)
++      continue;
++    const char* result_id = navigator_event_get_id(event);
++    if (!result_id || id != result_id)
++      continue;
++    if (navigator_event_get_err(event))
++      return "BlackBerry Navigator rejected the Browser request";
++    return {};
++  }
++}
++
++std::string OpenBrowser(const std::string& uri) {
++  if (bps_initialize() != BPS_SUCCESS)
++    return "Could not initialize BlackBerry Platform Services";
++  std::string result = OpenBrowserOnChannel(uri);
++  bps_shutdown();
++  return result;
 +}
 +
 +}  // namespace
@@ -86,6 +137,12 @@ index 0000000..27dc62c
 +                  OpenCallback callback) {
 +  if (!url.is_valid()) {
 +    std::move(callback).Run("Invalid external URL");
++    return;
++  }
++  if (url.SchemeIsHTTPOrHTTPS()) {
++    base::ThreadPool::PostTaskAndReplyWithResult(
++        FROM_HERE, {base::MayBlock()},
++        base::BindOnce(&OpenBrowser, url.spec()), std::move(callback));
 +    return;
 +  }
 +  if (url.SchemeIsFile()) {

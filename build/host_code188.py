@@ -43,7 +43,7 @@ def extract_app(bar_path, app):
     return ['--app='+str(app), *switches]
 
 
-def write_task_fixture(folder, command='node'):
+def write_task_fixture(folder, command='node', kind='process'):
     """Controlled workspace with paths containing spaces and a repairable error."""
     config = folder/'.vscode'
     config.mkdir(exist_ok=True)
@@ -54,7 +54,9 @@ const input = process.argv[2];
 const real = fs.realpathSync;
 if (real(input) !== real(path.join(process.cwd(), 'build input.txt'))) process.exit(2);
 if (real(process.env.BB_TASK_FOLDER) !== real(process.cwd())) process.exit(3);
-if (process.env.BB10_TEST_SERVER !== 'loopback' && process.versions.electron !== '28.2.0') process.exit(4);
+if (process.env.BB_TASK_REMOTE === 'yes') {
+    if (process.env.BB10_TEST_SERVER !== 'loopback' || process.versions.electron) process.exit(4);
+} else if (process.versions.electron !== '28.2.0') process.exit(5);
 if (fs.readFileSync(input,'utf8').trimEnd().endsWith('  wrong')) {
     console.error('build input.txt:2:3: Expected ready');
     process.exitCode = 1;
@@ -62,8 +64,37 @@ if (fs.readFileSync(input,'utf8').trimEnd().endsWith('  wrong')) {
 """)
     matcher = dict(owner='bb-project', source='Project check', fileLocation=['relative', '${workspaceFolder}'],
                    pattern=dict(regexp=r'^(.+):(\d+):(\d+): (.+)$',file=1,line=2,column=3,message=4))
-    task = dict(label='Check project',type='process',command=str(command),
+    task = dict(label='Check project',type=kind,command=str(command),
                 args=['${workspaceFolder}/.vscode/project check.js','${workspaceFolder}/build input.txt'],
-                options=dict(cwd='${workspaceFolder}',env=dict(BB_TASK_FOLDER='${workspaceFolder}')),
+                options=dict(cwd='${workspaceFolder}',env=dict(BB_TASK_FOLDER='${workspaceFolder}',
+                        BB_TASK_REMOTE='yes' if command != 'node' else 'no')),
                 group='build',problemMatcher=matcher,presentation=dict(reveal='never',panel='dedicated'))
+    if kind == 'shell':
+        task['options']['shell'] = dict(executable='/bin/sh',args=['-c'])
     (config/'tasks.json').write_text(json.dumps(dict(version='2.0.0',tasks=[task])))
+
+
+def setup_debug_project(app, folder, runtime=None):
+    """Run the same launch.json on a simulated QNX client and a real Mac server."""
+    # Override only the local resolver's platform predicates. The remote
+    # extension host must select its own settings before the UI resolves inputs.
+    for name, platform, obj in [('workbench.desktop.main.js', 'D', 'u'),
+                                ('api/node/extensionHostProcess.js', 'R', 'o')]:
+        script = app/'out/vs/workbench'/name
+        data = script.read_bytes()
+        for flag, prop, value in [('isMacintosh', 'osx', 'false'), ('isQNX', 'qnx', 'true')]:
+            key = f'{platform}.{flag}&&{obj}.{prop}'.encode()
+            assert data.count(key) == 1
+            data = data.replace(key, f'{value}&&{obj}.{prop}'.encode())
+        script.write_bytes(data)
+    config = folder/'.vscode'
+    config.mkdir(exist_ok=True)
+    launch = dict(type='node', name='Calculation', request='launch',
+                  program='${workspaceFolder}/calculate.js', cwd='${workspaceFolder}',
+                  console='internalConsole', sourceMaps=False, autoAttachChildProcesses=False,
+                  preLaunchTask='Check project',
+                  qnx=dict(env=dict(BB_DEBUG_PLATFORM='qnx')),
+                  osx=dict(env=dict(BB_DEBUG_PLATFORM='osx')))
+    if runtime:
+        launch['runtimeExecutable'] = str(runtime)
+    (config/'launch.json').write_text(json.dumps(dict(version='0.2.0', configurations=[launch])))

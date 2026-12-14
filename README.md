@@ -14,6 +14,8 @@ This development build targets a rooted BlackBerry Passport. The BB10 applicatio
 2. Open **Code** from the home screen. A fresh window shows the Welcome page. A restored workspace can reopen your previous editors.
 3. Choose **File → Open Folder** for a local project or [connect to a remote host](#work-over-ssh). To start with a single file, choose **File → New Text File** and then **File → Save**.
 
+Build 55 uses one Code window. Opening another folder replaces the current workspace. Use tabs or **Copy Editor into New Split** to see two files together. **Help → View License** opens the bundled licenses offline. Web links open in the BlackBerry browser.
+
 ## Work over SSH
 
 The bundled Open Remote – SSH extension opens remote folders in the same window. The host needs a matching Code - OSS server. See [server setup and verification](#opening-an-ssh-folder) for the Apple silicon Mac build.
@@ -50,6 +52,17 @@ shasum -a 256 -c out/Code.bar.sha256
 ```
 
 The packager checks the ARM executables, package identity, icon, workbench checksums, BB10 input support and bundled SSH extension before replacing `out/Code.bar`. Increment the build number for each device update.
+
+For build 55, run these checks from the same directory on the Mac.
+
+```sh
+python3 build/check-single-window.py
+python3 build/check-help.py
+python3 build/check-card-visibility.py
+python3 build/check-browser-invocation.py
+```
+
+The first two checks run the packaged workbench on desktop Electron. The last two simulate Navigator events. On a Passport, minimize Code with an editor open and check that its Active Frame shows the editor. Switch away and back, restore Code and confirm the same tabs are usable. Follow the CyberBerry link in About to check the native browser handoff.
 
 ## Electron 28 runtime
 

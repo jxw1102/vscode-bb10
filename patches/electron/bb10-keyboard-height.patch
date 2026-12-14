@@ -1,9 +1,64 @@
 --- a/shell/browser/electron_browser_main_parts.cc
 +++ b/shell/browser/electron_browser_main_parts.cc
-@@ -167,6 +167,18 @@
+@@ -132,6 +132,10 @@
+ #include "base/files/file_util.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
++#include "content/public/browser/visibility.h"
++#include "content/public/browser/web_contents.h"
++#include "shell/browser/api/electron_api_web_contents.h"
++#include "shell/browser/native_window.h"
+ #include "shell/browser/notifications/notification_presenter_qnx.h"
+ #include "shell/common/thread_restrictions.h"
+ #include "ui/ozone/platform/qnx_screen/qnx_screen_input_callback.h"
+@@ -165,6 +169,60 @@
+     return value;
+   }());
    return *scheme;
- }
- 
++}
++
++// Navigator changes card state without hiding the native widget. Use page
++// visibility so Chromium can idle the compositor while Node and SSH keep
++// running. Only resume windows we hid, and never retain a window across quit.
++void ApplyQnxCardVisibility(bool visible) {
++  using Page = api::WebContents;
++  using Pages = std::vector<base::WeakPtr<Page>>;
++  static base::NoDestructor<Pages> hidden;
++  Pages targets;
++  if (visible) {
++    targets.swap(*hidden);
++  } else {
++    for (auto* page : Page::GetWebContentsList()) {
++      if (page->GetType() == Page::Type::kBrowserWindow &&
++          page->GetBackgroundThrottling())
++        targets.push_back(page->GetWeakPtr());
++    }
++  }
++
++  // Visibility observers can close other windows synchronously.
++  for (const auto& page : targets) {
++    if (!page)
++      continue;
++    auto* window = page->owner_window();
++    auto* contents = page->GetWebContents();
++    if (!window || window->IsClosed() || !window->IsVisible() ||
++        window->IsMinimized() || !contents || contents->IsBeingDestroyed())
++      continue;
++    if (!visible && contents->GetVisibility() == content::Visibility::VISIBLE) {
++      hidden->push_back(page);
++      contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
++    } else if (visible &&
++               contents->GetVisibility() == content::Visibility::HIDDEN) {
++      contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
++    }
++  }
++}
++
++void OnQnxCardVisibility(bool visible) {
++  content::GetUIThreadTaskRunner({})->PostTask(
++      FROM_HERE, base::BindOnce(&ApplyQnxCardVisibility, visible));
++}
++
 +void OnQnxKeyboardHeight(int height) {
 +  static int last_height = -1;
 +  if (height == last_height)
@@ -14,23 +69,23 @@
 +        if (auto* app = api::App::Get())
 +          app->EmitWithoutEvent("bb10-keyboard-height", value);
 +      }, height));
-+}
-+
+ }
+
  void OnQnxApplicationExit() {
-   content::GetUIThreadTaskRunner({})->PostTask(
-       FROM_HERE, base::BindOnce([] { Browser::Get()->Quit(); }));
-@@ -545,6 +557,7 @@
+@@ -545,6 +603,8 @@
    Browser::Get()->WillFinishLaunching();
  #if BUILDFLAG(IS_QNX)
    ui::SetQnxScreenExitCallback(&OnQnxApplicationExit);
 +  ui::SetQnxKeyboardHeightCallback(&OnQnxKeyboardHeight);
++  ui::SetQnxScreenVisibilityCallback(&OnQnxCardVisibility);
    if (!QnxApplicationProtocol().empty()) {
      std::string target = ReadQnxProtocolAsset("protocol-target", 127);
      if (!base::ContainsOnlyChars(
-@@ -627,6 +640,7 @@
+@@ -627,6 +687,8 @@
  
  void ElectronBrowserMainParts::PostMainMessageLoopRun() {
  #if BUILDFLAG(IS_QNX)
++  ui::SetQnxScreenVisibilityCallback(nullptr);
 +  ui::SetQnxKeyboardHeightCallback(nullptr);
    ui::SetQnxScreenExitCallback(nullptr);
    ui::SetQnxScreenInvokeUriCallback(nullptr);

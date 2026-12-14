@@ -31,6 +31,19 @@ def stage_berrycore(app: Path):
         if updated.count(picker) != 1:
             raise ValueError('Unexpected terminal picker')
         updated = updated.replace(picker, refreshed)
+    # Task terminals have an explicit executable, so Code normally skips
+    # contributed profiles. Resolve the local default before task env overrides.
+    merge = b'return le&&(q.cwd=le),z.env&&(q.env?'
+    task_env = (b'if(U===4&&!this._environmentService.remoteAuthority){'
+                b'const resolver=this._terminalProfileResolverService;'
+                b'if(!resolver._configurationService.getValue("terminal.integrated.automationProfile.linux")&&'
+                b'(await resolver._terminalProfileService.getContributedDefaultProfile({}))?.id==="cyberberry.berrycore.shell"){'
+                b'const env=await this._terminalService._commandService.executeCommand("_cyberberry.berrycore.taskEnvironment");'
+                b'if(env)q.env={...env,...q.env}}}' + merge)
+    if task_env not in updated:
+        if updated.count(merge) != 1:
+            raise ValueError('Unexpected Code 1.88.1 task terminal environment')
+        updated = updated.replace(merge, task_env)
     if updated != data:
         data = updated
         js.write_bytes(data)

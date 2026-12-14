@@ -14,6 +14,8 @@ app.whenReady().then(async()=>{
  wc.on('console-message',(_,l,m)=>console.log(m))
  await win.loadURL('data:text/html,'+encodeURIComponent('<html><body><input id="focus"><div class="xterm" style="height:450px">Test</div></body></html>'))
  const js=s=>wc.executeJavaScript(s)
+ wc.setZoomFactor(1)
+ await new Promise(resolve=>setTimeout(resolve,150))
  const pause=()=>new Promise(r=>setTimeout(r,200))
  await js('document.querySelector("input").focus(); window.log=[]; window.onkeydown=e=>log.push([e.key,e.ctrlKey,e.shiftKey]);window.onwheel=e=>log.push(["wheel",e.deltaY]);window.onclick=e=>log.push(["click",e.target.className]);true')
  const keys=await js('[...document.querySelectorAll("#bb10-keybar button")].map(b=>{const r=b.getBoundingClientRect();return [Math.floor(r.x+10),Math.floor(r.y+10)]})')
@@ -30,6 +32,18 @@ app.whenReady().then(async()=>{
  await pause()
  assert.deepEqual(await js('log[1].slice(1)'),[true,true])
  assert.equal(await js('document.querySelectorAll("button[aria-pressed=true]").length'),0)
+ for (const keyCode of ['/','`',',','=','-','[',']',';',"'","\\",'.']) {
+   for(const type of ['mouseDown','mouseUp'])wc.sendInputEvent({type,x:keys[0][0],y:keys[0][1],button:'left',clickCount:1})
+   for(const type of ['keyDown','keyUp'])wc.sendInputEvent({type,keyCode})
+   await new Promise(resolve=>setTimeout(resolve,70))
+   assert.deepEqual(await js('log.at(-1)'),[keyCode,true,false])
+   assert.equal(await js('document.querySelectorAll("button[aria-pressed=true]").length'),0)
+ }
+ for(const type of ['mouseDown','mouseUp'])wc.sendInputEvent({type,x:keys[2][0],y:keys[2][1],button:'left',clickCount:1})
+ for(const type of ['keyDown','keyUp'])wc.sendInputEvent({type,keyCode:'/'})
+ await pause()
+ assert.equal(await js('document.querySelector("input").value'),'?')
+ console.log('Ctrl punctuation shortcuts and shifted slash passed')
  for (const mode of [1,0]) {
    for(const type of ['mouseDown','mouseUp'])wc.sendInputEvent({type,x:keys[9][0],y:keys[9][1],button:'left',clickCount:1})
    await pause()
@@ -42,6 +56,41 @@ app.whenReady().then(async()=>{
    await pause()
    assert.equal(await js('document.getElementById("bb10-keybar").offsetHeight'),before+height)
  }
+ // BB10 sends physical keyboard height only when its bounds change. Code
+ // zoom and a renderer reload must not require another keyboard notification.
+ app.emit('bb10-keyboard-height',180)
+ await pause()
+ const layout=()=>js(`(()=>{
+   const bar=document.querySelector('#bb10-keybar')
+   const toggle=bar.children[9], rect=toggle.getBoundingClientRect()
+   return {width:innerWidth,overflow:bar.scrollWidth-bar.clientWidth,
+     clearance:innerHeight-rect.bottom,
+     visible:rect.left>=0 && rect.right<=innerWidth+1 &&
+       toggle.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))}
+ })()`)
+ for(const zoom of [1.2,1.8,0.8,1]){
+   wc.setZoomFactor(zoom)
+   await pause()
+   const bounds=await layout()
+   console.log('Keyboard layout',zoom,bounds)
+   assert(Math.abs(bounds.clearance*zoom-180)<=2)
+   assert(bounds.visible)
+   if(bounds.width>=600)assert.equal(bounds.overflow,0)
+   if(bounds.overflow>0){
+     await js('document.querySelector("#bb10-keybar").scrollLeft=9999')
+     assert((await layout()).visible)
+     await js('document.querySelector("#bb10-keybar").scrollLeft=0')
+   }
+ }
+ const loaded=new Promise(resolve=>wc.once('did-finish-load',resolve))
+ wc.reload()
+ await loaded
+ await pause()
+ assert.equal((await layout()).clearance,180)
+ app.emit('bb10-keyboard-height',0)
+ await pause()
+ assert.equal((await layout()).clearance,0)
+ await js('window.log=[];window.onwheel=e=>log.push(["wheel",e.deltaY]);window.onclick=e=>log.push(["click",e.target.className]);true')
  wc.debugger.attach()
  const touch=async(type,y)=>{await wc.debugger.sendCommand('Input.dispatchTouchEvent',{type,touchPoints:y?[{x:100,y}]:[]});await new Promise(r=>setTimeout(r,40))}
  await touch('touchStart',220);await touch('touchEnd',0);await pause()

@@ -56,10 +56,11 @@ exports.check = async (root,runtimeExecutable) => {
   ];
   try {
     dbg.addBreakpoints([breakpoint]);
-    assert(await dbg.startDebugging(workspace,{
-      type:'node', ...(runtimeExecutable?{runtimeExecutable}:{}), request:'launch', name:'Calculation',program:src.fsPath,
-      cwd:root.fsPath,console:'internalConsole',sourceMaps:false,autoAttachChildProcesses:false
+    const completed = [];
+    hooks.push(vscode.tasks.onDidEndTaskProcess(e=>{
+      if(e.execution.task.name==='Check project') completed.push(e.exitCode);
     }));
+    assert(await dbg.startDebugging(workspace,'Calculation'));
     const first = await stoppedAt(3);
     if(!runtimeExecutable) assert.equal(first.reason,'breakpoint');
     const {session,threadId}=first;
@@ -94,6 +95,9 @@ exports.check = async (root,runtimeExecutable) => {
     await until('program completion',()=>ended.has(session.id));
     const data=JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(root,'result.json'))).toString());
     assert.equal(data.total,42);
+    assert.deepEqual(completed,[0],'Expected a successful preLaunchTask');
+    assert.equal(data.platform,runtimeExecutable?'osx':'qnx');
+    console.log('Debug launch.json preLaunchTask and platform passed',data.platform);
     console.log('Debug target',data.exe,data.version);
     if(runtimeExecutable) {
       assert.equal(data.server,'loopback');

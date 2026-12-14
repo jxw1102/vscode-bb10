@@ -5,6 +5,13 @@ import argparse
 from pathlib import Path
 
 
+def write_header(path, contents):
+    # Every Chromium translation unit that includes this header depends on
+    # its mtime. Preserve unchanged files on incremental SDK refreshes.
+    if not path.exists() or path.read_text() != contents:
+        path.write_text(contents)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sdk", type=Path)
@@ -22,7 +29,7 @@ def main():
         + "#else\n" + declaration + "\n#endif"
     )
     args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "stdlib.h").write_text(source.replace(declaration, replacement))
+    write_header(args.output / "stdlib.h", source.replace(declaration, replacement))
 
     source = (args.sdk / "usr/include/string.h").read_text()
     namespace_start = (
@@ -39,7 +46,7 @@ def main():
     start = source.index(wrappers_start)
     end = source.index(wrappers_end, start) + len("\n#endif")
     source = (source[:start] + source[end:]).replace(namespace_start, "")
-    (args.output / "string.h").write_text(source)
+    write_header(args.output / "string.h", source)
 
     source = (args.sdk / "usr/include/math.h").read_text()
     declaration = "double log1p(double);\ndouble logb(double);"
@@ -60,7 +67,7 @@ def main():
     source = source.replace(pack_start, "#ifdef __QNX__\n#pragma pack(push, 8)\n#endif")
     source = source.replace(header_end, "#ifdef __QNX__\n#pragma pack(pop)\n#endif\n\n" + header_end)
     source = source.replace(declaration, "double log1p(double);\ndouble log2(double);\ndouble logb(double);")
-    (args.output / "math.h").write_text(source)
+    write_header(args.output / "math.h", source)
 
     source = (args.sdk / "usr/include/sys/types.h").read_text()
     for name in ("minor", "major"):
@@ -77,11 +84,11 @@ def main():
         )
         source = source.replace(macro, replacement)
     (args.output / "sys").mkdir(exist_ok=True)
-    (args.output / "sys/types.h").write_text(source)
-    (args.output / "sys/resource.h").write_text(
+    write_header(args.output / "sys/types.h", source)
+    write_header(args.output / "sys/resource.h",
         "#pragma once\n#include <sys/time.h>\n#include_next <sys/resource.h>\n"
     )
-    (args.output / "elf.h").write_text(
+    write_header(args.output / "elf.h",
         """#pragma once
 #include <sys/elf.h>
 #include <sys/elf_dyn.h>
@@ -100,7 +107,7 @@ typedef Elf32_Nhdr Elf64_Nhdr;
 #define ELF64_ST_VISIBILITY(other) ((other) & 0x3)
 """
     )
-    (args.output / "endian.h").write_text(
+    write_header(args.output / "endian.h",
         """#pragma once
 #include <stdint.h>
 

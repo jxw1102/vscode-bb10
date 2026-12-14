@@ -33,9 +33,14 @@ def main():
     parser.add_argument("--version", required=True)
     parser.add_argument("--author", required=True)
     parser.add_argument("--description")
+    parser.add_argument("--manifest-description", help="Short BB10 Application-Description (255 characters max)")
     parser.add_argument("--permission", action="append", default=[])
     parser.add_argument("--build-id", type=int, default=1)
     args = parser.parse_args()
+    if args.manifest_description is not None and (
+        not args.description or not 1 <= len(args.manifest_description) <= 255
+    ):
+        parser.error("A manifest summary requires a full description and 1 to 255 summary characters")
     stage = args.stage.resolve()
     output = args.output.resolve()
     entry = stage / args.entry
@@ -102,13 +107,21 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         job = Path(temp)
         ET.ElementTree(descriptor).write(job / "bar-descriptor.xml", encoding="utf-8", xml_declaration=True)
+        package_xml = "bar-descriptor.xml"
+        if args.manifest_description:
+            # The SDK derives Application-Description from its input XML. Keep
+            # the full descriptor as a normal asset covered by the BAR manifest.
+            package_xml = "manifest-descriptor.xml"
+            descriptor.find("description").text = args.manifest_description
+            ET.SubElement(descriptor, "asset", path="/job/bar-descriptor.xml").text = "bar-descriptor.xml"
+            ET.ElementTree(descriptor).write(job / package_xml, encoding="utf-8", xml_declaration=True)
         subprocess.run(
             [
                 "docker", "run", "--rm", "--platform", "linux/amd64",
                 "-v", f"{stage}:/stage:ro", "-v", f"{job}:/job",
                 image, "bash", "-ec",
                 'source /home/admin/bin/bbndk/bbndk-env_10_3_1_995.sh >/dev/null; '
-                'blackberry-nativepackager -package /job/application.bar -devMode /job/bar-descriptor.xml',
+                f'blackberry-nativepackager -package /job/application.bar -devMode /job/{package_xml}',
             ],
             check=True,
         )
@@ -116,6 +129,11 @@ def main():
             manifest = package.read("META-INF/MANIFEST.MF").decode("utf-8")
             if "Package-Architecture: armle-v7" not in manifest.splitlines():
                 raise RuntimeError("The packager did not declare an ARMv7 application.")
+            if args.manifest_description:
+                if f"Application-Description: {args.manifest_description}" not in manifest.splitlines():
+                    raise RuntimeError("Incorrect BB10 manifest summary")
+                if package.read("native/bar-descriptor.xml") != (job / "bar-descriptor.xml").read_bytes():
+                    raise RuntimeError("The full BAR descriptor differs from the original")
             for asset in stage.rglob("*"):
                 if asset.is_file():
                     archive_path = f"native/{asset.relative_to(stage).as_posix()}"

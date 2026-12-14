@@ -5,10 +5,15 @@ const vm = require('node:vm');
 const source = path.resolve(__dirname, '../out/code-oss-1.88.1-bb10-app/extensions/cyberberry.berrycore');
 const profile = require(path.join(source,'profile.json'));
 const manifest = require(path.join(source,'package.json'));
-let provider, present = false, trusted = false, response = 'Use sh', prompts = 0;
+let taskEnv, provider, present = false, trusted = false, response = 'Use sh', prompts = 0;
 const runtime = '/apps/test.signed/new/runtime';
 const api = {
   env:{appRoot:runtime + '/resources/app'},
+  workspace:{isTrusted:true},
+  commands:{registerCommand(id,fn){
+    assert(manifest.activationEvents.includes('onCommand:'+id));
+    taskEnv=fn;
+  }},
   window:{
     registerTerminalProfileProvider(id,p) {
       assert.equal(id,manifest.contributes.terminal.profiles[0].id);
@@ -38,6 +43,8 @@ mod.activate(context);
   assert.equal((await launch()).env,undefined);
   assert.equal(prompts,0);
   present=true;
+  assert.equal(await taskEnv(),undefined);
+  assert.equal(prompts,0);
   assert.equal((await launch()).env,undefined);
   assert(!trusted);
   response='Trust BerryCore';
@@ -49,7 +56,12 @@ mod.activate(context);
   assert(!JSON.stringify(o).includes('${env:'));
   assert.equal((await launch()).name,'BerryCore');
   assert.equal(prompts,2);
+  assert.equal((await taskEnv()).PATH,o.env.PATH);
+  api.workspace.isTrusted=false;
+  assert.equal(await taskEnv(),undefined);
+  api.workspace.isTrusted=true;
   api.env.remoteName='ssh-remote';
+  assert.equal(await taskEnv(),undefined);
   assert.equal((await launch()).env,undefined);
   console.log('Passed missing installation, opt-in, runtime relocation, bundled tool order and remote isolation');
 })().catch(e=>{console.error(e);process.exitCode=1;});

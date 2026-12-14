@@ -28,6 +28,17 @@ if ! test -x "$build_dir/electron" || ! test -s "$build_dir/resources/default_ap
     printf 'The Electron 28 desktop executable and default application must be built first.\n' >&2
     exit 1
 fi
+# A stale SDK overlay gave Blink different NodeRareData layouts in node.cc
+# and element.cc. Never repackage the previous link during an SDK rebuild.
+if [[ -z "${BB10_ELECTRON28_RUNTIME:-}" ]]; then
+    math_header="$build_dir/qnx-sdk-include/math.h"
+    if ! grep -Fxq '#pragma pack(push, 8)' "$math_header" ||
+       ! grep -Fxq '#pragma pack(pop)' "$math_header" ||
+       [[ "$math_header" -nt "$build_dir/electron" ]]; then
+        echo 'Refresh the QNX SDK headers and rebuild Electron 28 before packaging.' >&2
+        exit 1
+    fi
+fi
 if ! test -s "$credits" || rg -Fq 'This is sample credits page.' "$credits"; then
     printf 'Build the Chromium credits for Electron 28 before packaging.\n' >&2
     exit 1
@@ -84,8 +95,16 @@ package_app() {
     shift 7
     local stage="$scratch/${filename%.bar}"
     stage_runtime "$stage" "$@"
+    if [[ "$filename" == Code.bar ]]; then
+        python3 build/bb10_window.py "$stage/runtime/resources/app"
+        python3 build/bb10_help.py "$stage/runtime/resources/app" "$build_id"
+    fi
+    local metadata=(--description "$description")
+    if [[ "$filename" == Code.bar && ${#description} -gt 255 ]]; then
+        metadata+=(--manifest-description "${description/Git repositories/Git repos}")
+    fi
     python3 build/package-bb10.py "$stage" "$scratch/$filename" \
-        --id "$id" --name "$name" --version "$version" --build-id "$build_id" --author "$author" --description "$description" \
+        --id "$id" --name "$name" --version "$version" --build-id "$build_id" --author "$author" "${metadata[@]}" \
         --permission access_shared --permission access_internet --permission record_audio \
         --permission post_notification
     if [[ "$filename" == Code.bar ]]; then
@@ -111,8 +130,8 @@ build/build-process-list.sh "$scratch/bb10-process-list"
 "$cross_bin-gcc" -std=c11 -D_QNX_SOURCE \
     -Wall -Wextra -Werror -O2 packaging/bb10-node.c -o "$scratch/node"
 sips -z 86 86 packaging/Code.png --out "$scratch/code-icon.png" >/dev/null
-package_app Code.bar "$code_id" 'Code' 1.88.1 49 'CyberBerry' \
-    'Code brings the Visual Studio Code experience to BlackBerry 10. Built on Code – OSS and adapted for the BlackBerry keyboard, it puts a familiar editor, Git and an integrated terminal in your pocket.' \
+package_app Code.bar "$code_id" 'Code' 1.88.1 55 'CyberBerry' \
+    "$(cat packaging/Code-description.txt)" \
     --uri-scheme code-oss --uri-target "$code_id.uri" \
     --app "$code_app" --icon "$scratch/code-icon.png" --tools out/git-bb10-http2 \
     --kerberos out/krb5-bb10-app-runtime --spawn-helper out/bb10-spawn-helper \

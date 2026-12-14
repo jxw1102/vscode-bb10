@@ -1,0 +1,12 @@
+diff --git a/src/vs/workbench/contrib/tasks/browser/terminalTaskSystem.ts b/src/vs/workbench/contrib/tasks/browser/terminalTaskSystem.ts
+index 5e0eed9..588a566 100644
+--- a/src/vs/workbench/contrib/tasks/browser/terminalTaskSystem.ts
++++ b/src/vs/workbench/contrib/tasks/browser/terminalTaskSystem.ts
+@@ -176,6 +176,7 @@ export class TerminalTaskSystem extends Disposable implements ITaskSystem {
+ 
+ 	private static _osShellQuotes: IStringDictionary<IShellQuotingOptions> = {
+ 		'Linux': TerminalTaskSystem._shellQuotes['bash'],
++		'QNX': TerminalTaskSystem._shellQuotes['bash'],
+ 		'Mac': TerminalTaskSystem._shellQuotes['bash'],
+ 		'Windows': TerminalTaskSystem._shellQuotes['powershell']
+ 	};

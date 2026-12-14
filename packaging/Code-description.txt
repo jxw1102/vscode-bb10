@@ -1,0 +1,1 @@
+Turn your BlackBerry into a pocket coding workstation. Code brings the familiar Visual Studio Code editor to BlackBerry 10. Edit files offline, manage Git repositories, run commands in the integrated terminal, or connect over SSH to work on a remote project.

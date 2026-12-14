@@ -50,7 +50,7 @@ async function checkRemoteChanges(dir, terminal, doc, check) {
   }
   const saw = (kind, uri) => events.has(kind + ':' + uri.toString());
   async function waitFor(label, ready) {
-    for (let i=0; i<100; i++) {
+    for (let i=0; i<200; i++) {
       if (ready()) return;
       await new Promise(resolve=>setTimeout(resolve,100));
     }
@@ -61,10 +61,17 @@ async function checkRemoteChanges(dir, terminal, doc, check) {
   const expected = doc.getText() + '// Terminal edit\n';
   try {
     await vscode.window.showTextDocument(doc);
-    terminal.sendText(check + 'echo "// Terminal edit" >> example.js && echo "// Created" > created.js');
-    await waitFor('live reload', ()=>doc.getText() === expected && !doc.isDirty);
-    await waitFor('file creation and change', ()=>saw('create',source) && saw('change',doc.uri));
+    terminal.sendText(check + 'echo "// Created" > created.js');
+    await waitFor('file creation', ()=>saw('create',source));
     assert.equal(Buffer.from(await vscode.workspace.fs.readFile(source)).toString(),'// Created\n');
+    // On macOS an atomic save of example.js can surface as a create.
+    // Verify a distinct append after the new file has been observed.
+    const hide = process.env.BB10_TEST_ATTEMPT === '2';
+    const gate = hide ? 'touch ready-to-hide && while [ ! -f hidden ]; do sleep 0.1; done && ' : '';
+    terminal.sendText(check + gate + 'echo "// Terminal edit" >> example.js && echo "// Updated" >> created.js');
+    if (hide) await waitFor('restored window', ()=>fs.existsSync(path.join(dir.fsPath,'shown')));
+    await waitFor('live reload', ()=>doc.getText() === expected && !doc.isDirty);
+    await waitFor('file change', ()=>saw('change',source));
     terminal.sendText(check + 'mv created.js renamed.js');
     await waitFor('rename', ()=>saw('delete',source) && saw('create',dest));
     const found = await vscode.workspace.findFiles('**/renamed.js');
@@ -88,6 +95,15 @@ exports.run = async () => {
     assert.equal(process.env.BB10_TEST_SERVER, undefined, 'UI must run locally');
     assert(vscode.extensions.getExtension('jeanp413.open-remote-ssh').isActive);
   }
+  const draft = vscode.Uri.joinPath(dir,'draft.txt');
+  if (process.env.BB10_TEST_ATTEMPT === '2') {
+    const restored = await vscode.workspace.openTextDocument(draft);
+    assert(restored.isDirty,'Remote draft was not recovered');
+    assert.equal(restored.getText(),'unsaved\noriginal\n');
+    assert.equal(Buffer.from(await vscode.workspace.fs.readFile(draft)).toString(),'original\n');
+    assert(await restored.save());
+    console.log('REMOTE_TEST: recovered and saved remote draft');
+  }
   const file = vscode.Uri.joinPath(dir,'example.js');
   const doc = await vscode.workspace.openTextDocument(file);
   assert.match(doc.getText(),/Mac fixture/);
@@ -99,6 +115,9 @@ exports.run = async () => {
   assert.equal((await vscode.workspace.findFiles('**/example.js')).length,1);
   console.log('REMOTE_TEST: opened, edited, saved, re-read and searched the server folder');
   if (process.env.BB10_TEST_SERVER_NODE) {
+    await require('./task.cjs').check(dir);
+    await require('./search.cjs').check(dir);
+    console.log('REMOTE_TEST: remote task, Problems and repair passed');
     await require('./debug.cjs').check(dir,process.env.BB10_TEST_SERVER_NODE);
     console.log('REMOTE_TEST: paused, inspected a local, stepped and watched the result on SSH host');
   }
@@ -108,6 +127,29 @@ exports.run = async () => {
     const check = process.env.BB10_TEST_AUTHORITY ? 'test "$BB10_TEST_SERVER" = loopback && ' : '';
     const pid = await Promise.race([terminal.processId,new Promise(resolve=>setTimeout(resolve,10000))]);
     assert(pid,'Remote terminal did not start');
+    if (process.env.BB10_TEST_AUTHORITY) {
+      const fixture=async name=>{
+        const file=path.join(dir.fsPath,name);
+        for(let i=0;i<120;i++){
+          if(fs.existsSync(file) && fs.statSync(file).size) return fs.readFileSync(file,'utf8');
+          await new Promise(resolve=>setTimeout(resolve,100));
+        }
+        throw Error('Timed out waiting for '+name);
+      };
+      terminal.sendText(check + JSON.stringify(process.env.BB10_TEST_SERVER_NODE) + ' preview.cjs');
+      const port=Number(await fixture('preview-port'));
+      assert(port>0 && port<=65535);
+      const page=vscode.Uri.parse('http://127.0.0.1:'+port+'/orbit/flight?name=Aurora#details');
+      assert(await vscode.env.openExternal(page),'Opening remote preview failed');
+      const result=JSON.parse(await fixture('browser-result.json'));
+      const forwarded=new URL(result.url);
+      // The original port is already bound on this machine. Only a remapped
+      // local endpoint proves Code reached the service over the SSH workspace.
+      assert.notEqual(Number(forwarded.port),port);
+      assert.equal(forwarded.hash,'#details');
+      assert.equal(result.response,'Orbit /orbit/flight?name=Aurora');
+      console.log('REMOTE_TEST: opened forwarded development page with path, query and fragment');
+    }
     if (process.env.BB10_TEST_AUTHORITY) await checkRemoteChanges(dir, terminal, doc, check);
     terminal.sendText(check + 'git status --short > result.txt || echo failed > result.txt');
     const result = vscode.Uri.joinPath(dir,'result.txt');
@@ -123,6 +165,11 @@ exports.run = async () => {
           await vscode.commands.executeCommand('workbench.view.scm');
           await vscode.commands.executeCommand('git.refresh');
           await vscode.commands.executeCommand('git.stageAllTracked');
+          if (process.env.BB10_TEST_ATTEMPT === '1') {
+            const draftEditor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(draft));
+            assert(await draftEditor.edit(edit=>edit.insert(new vscode.Position(0,0),'unsaved\n')));
+            assert(draftEditor.document.isDirty);
+          }
           console.log('REMOTE_TEST: invoked Stage All Tracked Changes in remote Source Control');
         }
         return;

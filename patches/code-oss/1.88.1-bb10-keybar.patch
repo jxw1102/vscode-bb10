@@ -1,6 +1,6 @@
 --- a/src/vs/base/parts/sandbox/electron-sandbox/preload.js
 +++ b/src/vs/base/parts/sandbox/electron-sandbox/preload.js
-@@ -8,6 +8,186 @@
+@@ -8,6 +8,207 @@
  	'use strict';
  
  	const { ipcRenderer, webFrame, contextBridge } = require('electron');
@@ -9,9 +9,12 @@
 +function installBlackBerryBar(send) {
 +    const bar = document.createElement('div');
 +    bar.id = 'bb10-keybar';
++    const style = document.createElement('style');
++    style.textContent = '#bb10-keybar::-webkit-scrollbar{display:none}';
++    document.head.appendChild(style);
 +    bar.setAttribute('role', 'toolbar');
 +    bar.setAttribute('aria-label', 'BlackBerry shortcut keys');
-+    bar.style.cssText = 'position:fixed;bottom:0;left:0;right:0;height:clamp(44px,7.8vw,56px);display:flex;overflow-x:auto;background:#101319;color:#f2f5fc;z-index:10000;gap:1px;user-select:none;touch-action:pan-x';
++    bar.style.cssText = 'position:fixed;bottom:0;left:0;right:0;height:clamp(44px,7.8vw,56px);display:flex;overflow-x:auto;overflow-y:hidden;background:#101319;color:#f2f5fc;z-index:10000;gap:1px;user-select:none;touch-action:pan-x';
 +    const keys = ['Control','Alt','Shift','Escape','Tab','Left','Down','Up','Right','Mode','Home','End','Delete','F5'];
 +    const labels = ['Ctrl','Alt','Shift','Esc','Tab','←','↓','↑','→','','Home','End','Del','F5'];
 +    const modifierBits = [1, 2, 8];
@@ -55,8 +58,11 @@
 +        button.tabIndex = -1;
 +        button.textContent = labels[index];
 +        button.setAttribute('aria-label', key === 'Mode' ? 'Mouse mode' : key === 'Alt' ? 'Option / Alt' : key);
-+        button.style.cssText = 'color:inherit;background:#1c2028;border:0;padding:0;flex:1 0 47px;outline:none;font:500 14px sans-serif';
++        button.style.cssText = 'color:inherit;background:#1c2028;border:0;padding:0;flex:1 0 clamp(38px,calc(10vw - 1px),41.5px);outline:none;font:500 14px sans-serif';
 +        if (key === 'Mode') {
++            button.style.position = 'sticky';
++            button.style.left = button.style.right = '0';
++            button.style.zIndex = '1';
 +            button.style.display = 'grid';
 +            button.style.placeItems = 'center';
 +            drawMode(button);
@@ -93,7 +99,11 @@
 +        if (!event.isTrusted || !mask || event.isComposing || event.repeat) return;
 +        let key = event.code.replace(/^Key(?=[A-Z]$)|^Digit(?=[0-9]$)|^Arrow/, '');
 +        if (!key && /^[a-z0-9]$/i.test(event.key)) key = event.key.toUpperCase();
-+        if (!/^([A-Z0-9]|F[1-9]|F1[0-2]|Enter|Space|Backspace|Tab|Escape|Delete|Home|End|Left|Up|Down|Right)$/.test(key)) return;
++        const symbols = "/`,=-[];'\\.";
++        const position = ['Slash','Backquote','Comma','Equal','Minus','BracketLeft','BracketRight','Semicolon','Quote','Backslash','Period'].indexOf(event.code);
++        if (position >= 0) key = symbols[position];
++        else if (event.key.length === 1 && symbols.includes(event.key)) key = event.key;
++        if (!(key.length === 1 && symbols.includes(key)) && !/^([A-Z0-9]|F[1-9]|F1[0-2]|Enter|Space|Backspace|Tab|Escape|Delete|Home|End|Left|Up|Down|Right)$/.test(key)) return;
 +        event.preventDefault();
 +        event.stopImmediatePropagation();
 +        const flags = mask | +event.ctrlKey | (+event.altKey << 1) | (+event.metaKey << 2) | (+event.shiftKey << 3);
@@ -172,13 +182,24 @@
 +    window.addEventListener('blur', reset);
 +}
 +if (String(process.platform) === 'qnx' && window === window.top) {
-+    ipcRenderer.on('bb10:inset', (_event, height) => {
++    let keyboardHeight = 0;
++    function updateInset() {
 +        const bar = document.getElementById('bb10-keybar');
-+        if (!bar || !Number.isFinite(height) || height < 0) return;
-+        const inset = Math.min(Math.round(height / webFrame.getZoomFactor()), Math.max(0, window.innerHeight - 100)) + 'px';
++        if (!bar) return;
++        // The bar is at most 56 CSS pixels high. Let CSS cap the inset
++        // without forcing a layout read while the editor is resizing.
++        const zoom = webFrame.getZoomFactor();
++        const height = Math.ceil(keyboardHeight / zoom) + (keyboardHeight && zoom !== 1 ? 1 : 0);
++        const inset = 'clamp(0px, ' + height + 'px, 100vh - 56px)';
 +        if (bar.style.paddingBottom === inset) return;
 +        bar.style.paddingBottom = inset;
-+        window.dispatchEvent(new Event('resize'));
++        return true;
++    }
++    window.addEventListener('resize', updateInset, true);
++    ipcRenderer.on('bb10:inset', (_event, height) => {
++        if (!Number.isFinite(height) || height < 0) return;
++        keyboardHeight = height;
++        if (updateInset()) window.dispatchEvent(new Event('resize'));
 +    });
 +    if (!process.env.BB10_CODE_TOUCH_SCROLL) installBlackBerryScroll((x, y, dy) => ipcRenderer.send('bb10:wheel', x, y, dy), () => webFrame.getZoomFactor());
 +    window.addEventListener('DOMContentLoaded', () => installBlackBerryBar((key, mask) => ipcRenderer.send('bb10:keybar', key, mask)), { once: true });
@@ -202,17 +223,20 @@
  		this._win.on('unresponsive', () => this.onWindowError(WindowError.UNRESPONSIVE));
  		this._win.webContents.on('render-process-gone', (event, details) => this.onWindowError(WindowError.PROCESS_GONE, { ...details }));
  		this._win.webContents.on('did-fail-load', (event, exitCode, reason) => this.onWindowError(WindowError.LOAD, { reason, exitCode }));
-@@ -1480,3 +1484,40 @@
+@@ -1480,3 +1484,46 @@
  		this.loggerMainService.deregisterLoggers(this.id);
  	}
  }
 +
 +function installBlackBerryKeys(contents: Electron.WebContents): void {
++    let lastHeight = 0;
 +    const keyboard = (height: number) => {
++        lastHeight = height;
 +        if (!contents.isDestroyed()) contents.send('bb10:inset', height);
 +    };
 +    const appEvents: NodeJS.EventEmitter = app;
 +    appEvents.on('bb10-keyboard-height', keyboard);
++    contents.on('dom-ready', () => { if (lastHeight) keyboard(lastHeight); });
 +    contents.once('destroyed', () => appEvents.removeListener('bb10-keyboard-height', keyboard));
 +    contents.on('ipc-message', (event, channel, key, mode) => {
 +        if (channel === 'bb10:keybar' && !contents.isDestroyed() && event.senderFrame === contents.mainFrame &&
@@ -227,8 +251,9 @@
 +        contents.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY, hasPreciseScrollingDeltas: true });
 +    });
 +    contents.on('ipc-message', (event, channel, key, mask) => {
++        const symbols = "/`,=-[];'\\.";
 +        if (channel !== 'bb10:keybar' || contents.isDestroyed() || event.senderFrame !== contents.mainFrame ||
-+            typeof key !== 'string' || !/^([A-Z0-9]|F[1-9]|F1[0-2]|Enter|Space|Backspace|Tab|Escape|Delete|Home|End|Left|Up|Down|Right)$/.test(key) ||
++            typeof key !== 'string' || !(key.length === 1 && symbols.includes(key)) && !/^([A-Z0-9]|F[1-9]|F1[0-2]|Enter|Space|Backspace|Tab|Escape|Delete|Home|End|Left|Up|Down|Right)$/.test(key) ||
 +            !Number.isInteger(mask) || mask < 0 || mask > 15) return;
 +        const modifiers: NonNullable<Electron.KeyboardInputEvent['modifiers']> = [];
 +        if (mask & 1) modifiers.push('control');
@@ -237,8 +262,10 @@
 +        if (mask & 8) modifiers.push('shift');
 +        const options = { keyCode: key, modifiers };
 +        contents.sendInputEvent({ ...options, type: 'keyDown' });
-+        if (mask === 8 && /^[A-Z0-9]$/.test(key)) {
-+            contents.sendInputEvent({ ...options, type: 'char', keyCode: /^[0-9]$/.test(key) ? ')!@#$%^&*('[Number(key)] : key });
++        if (mask === 8 && key.length === 1) {
++            const index = ('0123456789' + symbols).indexOf(key);
++            const shifted = ')!@#$%^&*(' + "?~<+_{}:\"|>";
++            contents.sendInputEvent({ ...options, type: 'char', keyCode: index < 0 ? key : shifted[index] });
 +        }
 +        contents.sendInputEvent({ ...options, type: 'keyUp' });
 +    });

@@ -84,6 +84,7 @@ apply "$src" "$project/patches/chromium/bb10-zlib.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-runtime-logging.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-pad-pointer.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-cursor-layer.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-active-frame.patch" "$berry"
 git -C "$src" show "$berry:deploy/patches/skia-qnx-bb10.patch" > "$project/out/berry-skia.patch"
 apply "$src/third_party/skia" "$project/out/berry-skia.patch" 349c1179c43ef46f2804404952b9460dc007d76a
 apply "$src/third_party/skia" "$project/patches/skia/bb10-native-fontconfig.patch" 349c1179c43ef46f2804404952b9460dc007d76a

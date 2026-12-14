@@ -95,7 +95,8 @@ exports.run = async () => {
   assert.equal(repo.state.workingTreeChanges.length,0);
   assert.equal(diagnostics().length,0);
   console.log('Offline file search, definition and Git state passed',phase);
-  if (phase==='edit') await require('./task.cjs').check(root);
+  await require('./task.cjs').check(root);
+  await require('./search.cjs').check(root);
   const terminal = vscode.window.createTerminal({name:'Local shell',shellPath:'/bin/sh',cwd:root});
   try {
     const output=path.join(root.fsPath,'..',phase+'-tools');
@@ -104,5 +105,26 @@ exports.run = async () => {
     assert.deepEqual(fs.readFileSync(output,'utf8').trim().split('\n'),['28.2.0','main.ts','math.ts']);
     console.log('Offline integrated terminal used bundled Node and Git saw both staged files');
   } finally {terminal.dispose();}
+  if(phase==='edit'){
+    const notes=await vscode.workspace.openTextDocument(vscode.Uri.joinPath(root,'notes.md'));
+    const editor=await vscode.window.showTextDocument(notes);
+    await command('markdown.showPreviewToSide',notes.uri);
+    const rendered=title=>fs.existsSync(path.join(root.fsPath,'..',title));
+    await until('Markdown heading and local image',()=>rendered('Offline preview'));
+    assert(await editor.edit(edit=>edit.replace(new vscode.Range(0,2,0,9),'Updated')));
+    await until('live Markdown preview',()=>rendered('Updated preview'));
+    assert(notes.isDirty);
+    const preview=vscode.window.tabGroups.all.flatMap(group=>group.tabs)
+      .find(tab=>tab.input instanceof vscode.TabInputWebview && /markdown/i.test(tab.input.viewType));
+    assert(preview,'Expected a Markdown webview tab');
+    assert(await vscode.window.tabGroups.close(preview));
+    await until('preview frame detached',()=>rendered('Detached'));
+    await vscode.window.showTextDocument(notes);
+    await command('workbench.action.files.revert');
+    assert(!notes.isDirty && notes.getText().startsWith('# Offline preview'));
+    await command('markdown.showPreview',notes.uri);
+    await until('reopened preview with local image',()=>rendered('Reopened preview'));
+    console.log('Offline Markdown preview updated, detached and reopened with its local image');
+  }
   fs.writeFileSync(path.join(root.fsPath,'..',phase),'passed');
 };
