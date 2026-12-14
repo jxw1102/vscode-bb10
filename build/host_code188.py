@@ -38,4 +38,32 @@ def extract_app(bar_path, app):
         helper = 'node_modules.asar.unpacked/node-pty/build/Release/spawn-helper'
         shutil.copy2(host/helper,app/helper)
         print('Loaded Code 1.88.1 from BAR with',len(native),'Mac native replacements and Mac keyboard and PTY helpers',flush=True)
-    return switches
+    # A positional app path also becomes a Code workspace folder. This breaks
+    # SSH on restart when Code restores the extra folder without its authority.
+    return ['--app='+str(app), *switches]
+
+
+def write_task_fixture(folder, command='node'):
+    """Controlled workspace with paths containing spaces and a repairable error."""
+    config = folder/'.vscode'
+    config.mkdir(exist_ok=True)
+    (folder/'build input.txt').write_text('status\n  wrong\n')
+    (config/'project check.js').write_text("""const fs = require('fs');
+const path = require('path');
+const input = process.argv[2];
+const real = fs.realpathSync;
+if (real(input) !== real(path.join(process.cwd(), 'build input.txt'))) process.exit(2);
+if (real(process.env.BB_TASK_FOLDER) !== real(process.cwd())) process.exit(3);
+if (process.env.BB10_TEST_SERVER !== 'loopback' && process.versions.electron !== '28.2.0') process.exit(4);
+if (fs.readFileSync(input,'utf8').trimEnd().endsWith('  wrong')) {
+    console.error('build input.txt:2:3: Expected ready');
+    process.exitCode = 1;
+}
+""")
+    matcher = dict(owner='bb-project', source='Project check', fileLocation=['relative', '${workspaceFolder}'],
+                   pattern=dict(regexp=r'^(.+):(\d+):(\d+): (.+)$',file=1,line=2,column=3,message=4))
+    task = dict(label='Check project',type='process',command=str(command),
+                args=['${workspaceFolder}/.vscode/project check.js','${workspaceFolder}/build input.txt'],
+                options=dict(cwd='${workspaceFolder}',env=dict(BB_TASK_FOLDER='${workspaceFolder}')),
+                group='build',problemMatcher=matcher,presentation=dict(reveal='never',panel='dedicated'))
+    (config/'tasks.json').write_text(json.dumps(dict(version='2.0.0',tasks=[task])))

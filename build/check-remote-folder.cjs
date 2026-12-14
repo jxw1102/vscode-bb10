@@ -38,12 +38,52 @@ exports.activate = context => {
   }));
 };
 exports.deactivate = () => { if(agent) agent.kill(); };
+// Writes originate in the remote shell, outside Code's file service. Check
+// the already open buffer and the events received by the local UI extension.
+async function checkRemoteChanges(dir, terminal, doc, check) {
+  const pattern = new vscode.RelativePattern(dir, '*.js');
+  const watcher = vscode.workspace.createFileSystemWatcher(pattern);
+  const events = new Set();
+  for (const [kind, subscribe] of [['create', watcher.onDidCreate],
+      ['change', watcher.onDidChange], ['delete', watcher.onDidDelete]]) {
+    subscribe(uri => events.add(kind + ':' + uri.toString()));
+  }
+  const saw = (kind, uri) => events.has(kind + ':' + uri.toString());
+  async function waitFor(label, ready) {
+    for (let i=0; i<100; i++) {
+      if (ready()) return;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    throw new Error('Remote change missing: ' + label + ' events=' + [...events].join(', '));
+  }
+  const source = vscode.Uri.joinPath(dir,'created.js');
+  const dest = vscode.Uri.joinPath(dir,'renamed.js');
+  const expected = doc.getText() + '// Terminal edit\n';
+  try {
+    await vscode.window.showTextDocument(doc);
+    terminal.sendText(check + 'echo "// Terminal edit" >> example.js && echo "// Created" > created.js');
+    await waitFor('live reload', ()=>doc.getText() === expected && !doc.isDirty);
+    await waitFor('file creation and change', ()=>saw('create',source) && saw('change',doc.uri));
+    assert.equal(Buffer.from(await vscode.workspace.fs.readFile(source)).toString(),'// Created\n');
+    terminal.sendText(check + 'mv created.js renamed.js');
+    await waitFor('rename', ()=>saw('delete',source) && saw('create',dest));
+    const found = await vscode.workspace.findFiles('**/renamed.js');
+    assert.deepEqual(found.map(uri=>uri.toString()),[dest.toString()]);
+    await vscode.workspace.fs.delete(dest);
+    await waitFor('delete', ()=>saw('delete',dest));
+    console.log('REMOTE_TEST: live editor reload, create, rename, search and delete passed');
+  } finally {
+    watcher.dispose();
+  }
+}
+
 exports.run = async () => {
   const dir = vscode.workspace.workspaceFolders.find(f => f.uri.path.endsWith('/folder')).uri;
   console.log("REMOTE_TEST: workspace",dir.toString(),vscode.env.remoteName);
   assert.equal(dir.scheme,'vscode-remote');
   assert.equal(dir.authority,process.env.BB10_TEST_AUTHORITY || 'bbtest+mac');
   if (process.env.BB10_TEST_AUTHORITY) {
+    assert.equal(vscode.workspace.workspaceFolders.length, 1, 'Expected one remote workspace folder');
     assert.equal(vscode.env.remoteName, 'ssh-remote');
     assert.equal(process.env.BB10_TEST_SERVER, undefined, 'UI must run locally');
     assert(vscode.extensions.getExtension('jeanp413.open-remote-ssh').isActive);
@@ -68,6 +108,7 @@ exports.run = async () => {
     const check = process.env.BB10_TEST_AUTHORITY ? 'test "$BB10_TEST_SERVER" = loopback && ' : '';
     const pid = await Promise.race([terminal.processId,new Promise(resolve=>setTimeout(resolve,10000))]);
     assert(pid,'Remote terminal did not start');
+    if (process.env.BB10_TEST_AUTHORITY) await checkRemoteChanges(dir, terminal, doc, check);
     terminal.sendText(check + 'git status --short > result.txt || echo failed > result.txt');
     const result = vscode.Uri.joinPath(dir,'result.txt');
     for(let i=0;i<60;i++){
@@ -76,6 +117,14 @@ exports.run = async () => {
       assert(!text.includes('failed'),'Terminal did not run in the SSH environment or Git failed');
       if(text.includes('M example.js')) {
         console.log('REMOTE_TEST: terminal ran git status and detected saved edit');
+        if (process.env.BB10_TEST_AUTHORITY) {
+          const prior = process.env.BB10_TEST_ATTEMPT === '1' ? ' M example.js' : 'MM example.js';
+          assert(text.split('\n').includes(prior),'Expected remote Git status ' + prior + ', got ' + text);
+          await vscode.commands.executeCommand('workbench.view.scm');
+          await vscode.commands.executeCommand('git.refresh');
+          await vscode.commands.executeCommand('git.stageAllTracked');
+          console.log('REMOTE_TEST: invoked Stage All Tracked Changes in remote Source Control');
+        }
         return;
       }
     }

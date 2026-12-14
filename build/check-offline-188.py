@@ -9,7 +9,7 @@ import sys
 import tempfile
 import zipfile
 
-from host_code188 import electron, extract_app
+from host_code188 import electron, extract_app, write_task_fixture
 
 with tempfile.TemporaryDirectory(dir='/tmp',prefix='bb-local-') as name:
     root = Path(name)
@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory(dir='/tmp',prefix='bb-local-') as name:
     (test/'package.json').write_text(json.dumps(dict(name='bb-local-check',publisher='local',version='0.0.1',
         engines={'vscode':'^1.88.1'})))
     shutil.copy('build/check-offline-188.cjs',test/'check.cjs')
+    shutil.copy('build/check-workspace-task.cjs',test/'task.cjs')
     # Generate a universal local extension. No registry or npm access is needed.
     manifest = dict(name='local-lines', publisher='bbfixture', version='1.0.0',
                     engines={'vscode':'^1.88.1'}, main='./extension.js',
@@ -56,6 +57,8 @@ require('fs').writeFileSync('result.json',JSON.stringify({total:calculate(20),el
     (folder/'tsconfig.json').write_text('{"compilerOptions":{"strict":true,"noEmit":true}}')
     (folder/'math.ts').write_text('export function double(n: number) { return n * 2; }\n')
     (folder/'main.ts').write_text('import { double } from "./math";\nconst result = double("2");\n')
+    write_task_fixture(folder)
+    (folder/".gitignore").write_text("/build input.txt\n")
     for args in [['init','-q'],['add','.'],['-c','user.name=Test','-c','user.email=test@localhost',
         '-c','commit.gpgsign=false','commit','-qm','Initial']]:
         sp.run(['git',*args],check=True,cwd=folder)
@@ -76,7 +79,7 @@ require('fs').writeFileSync('result.json',JSON.stringify({total:calculate(20),el
         env['BB10_LOCAL_PHASE']=phase
         profile = root/('user-'+phase)
         result=sp.run(['sandbox-exec','-p',rules,
-            electron,app,*switches,'--user-data-dir='+str(profile),'--extensions-dir='+str(root/'extensions'),
+            electron,*switches,'--user-data-dir='+str(profile),'--extensions-dir='+str(root/'extensions'),
             '--extensionDevelopmentPath='+str(test),'--extensionTestsPath='+str(test/'check.cjs'),
             '--skip-welcome','--skip-release-notes','--disable-updates','--disable-workspace-trust',
             '--disable-telemetry',folder],env=env,timeout=70,stdout=sp.PIPE,
@@ -85,6 +88,8 @@ require('fs').writeFileSync('result.json',JSON.stringify({total:calculate(20),el
         assert 'syncInstalledExtensionWithGallery' not in result.stdout, 'Duplicate VSIX gallery lookup'
         result.check_returncode()
         assert (root/phase).read_text()=='passed'
+        if phase=='edit':
+            assert (folder/'build input.txt').read_text()=='status\n  ready\n'
         if phase=='debug':
             result_data=json.loads((folder/'result.json').read_text())
             assert Path(result_data['exe']).samefile(electron)

@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory(dir='/tmp',prefix='bb-gallery-') as tmp, Thread
             server.shutdown()
             html.write_bytes(original_html)
             (app/'product.json').write_bytes(original_product)
-        result = subprocess.run(['sandbox-exec','-p',rules,electron,app,*switches,
+        result = subprocess.run(['sandbox-exec','-p',rules,electron,*switches,
             '--user-data-dir='+str(root/'profile'),'--extensions-dir='+str(root/'extensions'),
             '--skip-welcome','--skip-release-notes','--disable-updates','--disable-telemetry'],
             env=env,timeout=60,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace')

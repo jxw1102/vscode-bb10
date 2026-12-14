@@ -83,18 +83,24 @@ SetEnv HOME={home} ZDOTDIR={home} BB10_TEST_SERVER=loopback
             assert daemon.poll() is None, 'Test SSH daemon exited'
             pids = []
             for attempt in (1, 2):
-                profile = root/f'profile-{attempt}'
-                shutil.copytree(root/'profile', profile)
+                env['BB10_TEST_ATTEMPT'] = str(attempt)
+                profile = root/'profile'
                 (folder/'result.txt').unlink(missing_ok=True)
                 (folder/'result.json').unlink(missing_ok=True)
-                editor = sp.Popen([electron,app,*switches,'--user-data-dir='+str(profile),'--extensions-dir='+str(root/'extensions'),
+                editor = sp.Popen([electron,*switches,'--user-data-dir='+str(profile),'--extensions-dir='+str(root/'extensions'),
                     '--extensionDevelopmentPath='+str(test),'--extensionTestsPath='+str(test/'check.cjs'),
                     '--skip-welcome','--skip-release-notes','--disable-updates','--disable-workspace-trust',
                     '--disable-telemetry','--remote='+authority,folder],env=env,stdout=output,stderr=sp.STDOUT,start_new_session=True)
                 result = editor.wait(timeout=55)
                 assert result == 0, f'Code exited with status {result}'
                 assert (folder/'example.js').read_text().count('Saved remotely') == attempt
-                assert 'M example.js' in (folder/'result.txt').read_text()
+                assert (folder/'example.js').read_text().count('Terminal edit') == attempt
+                assert not (folder/'created.js').exists() and not (folder/'renamed.js').exists()
+                tracked = sp.check_output(['git','diff','--cached','--name-only'],cwd=folder,text=True)
+                assert tracked.splitlines() == ['example.js'], tracked
+                staged = sp.check_output(['git','show',':example.js'],cwd=folder)
+                assert staged == (folder/'example.js').read_bytes(), 'Remote index has stale contents'
+                print('Verified remote Git index after SSH session', attempt)
                 debug = json.loads((folder/'result.json').read_text())
                 assert debug['server']=='loopback' and debug['total']==42
                 assert Path(debug['exe']).samefile(server/'node')

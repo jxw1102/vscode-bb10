@@ -14,6 +14,7 @@ async function until(description, check) {
 exports.run = async () => {
   assert.equal(vscode.version,'1.88.1');
   const root = vscode.Uri.file(process.env.BB10_LOCAL_FOLDER);
+  assert.deepEqual(vscode.workspace.workspaceFolders.map(f=>f.uri.fsPath),[root.fsPath]);
   const phase = process.env.BB10_LOCAL_PHASE;
   // Verify that the extension host inherited the test's IP restriction.
   const net = require('node:net');
@@ -94,6 +95,7 @@ exports.run = async () => {
   assert.equal(repo.state.workingTreeChanges.length,0);
   assert.equal(diagnostics().length,0);
   console.log('Offline file search, definition and Git state passed',phase);
+  if (phase==='edit') await require('./task.cjs').check(root);
   const terminal = vscode.window.createTerminal({name:'Local shell',shellPath:'/bin/sh',cwd:root});
   try {
     const output=path.join(root.fsPath,'..',phase+'-tools');
