@@ -2,6 +2,10 @@
 
 The Passport development BAR bundles Code - OSS 1.88.1, Electron 28.2.0 and local editor assets for ARMv7 BB10. It draws the desktop workbench using Chromium and QNX Screen.
 
+## License
+
+The original BlackBerry 10 port code and patches are available under the [MIT License](LICENSE). Upstream code and bundled components retain their own licenses and copyright notices. Both the Electron runtime archive and Code BAR include the port license at `native/runtime/LICENSE.bb10`.
+
 ## Electron 28 runtime
 
 Run `build/package-electron28.sh --runtime-only` to create the ARMv7 runtime archive at `out/electron-28.2.0-bb10-armv7.tar.gz`. It includes a generic launcher, libraries, assets, licenses and the BAR packaging script. See the [runtime instructions](packaging/Electron28-runtime.md). Run `python3 build/check-electron28-runtime.py` after packaging both artifacts to compare the engine and common assets.

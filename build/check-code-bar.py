@@ -24,6 +24,10 @@ def verify(bar, version, icon):
             'versionNumber': '1.88.1', 'buildId': version,
         }.items():
             require(descriptor.findtext('{*}' + key) == expected, 'Unexpected descriptor ' + key)
+        if int(version) >= 46:
+            license_file = Path(__file__).resolve().parents[1] / 'LICENSE'
+            require(archive.read('native/runtime/LICENSE.bb10') == license_file.read_bytes(),
+                    'Missing or incorrect BB10 port license')
         if icon:
             require(archive.read('native/icon.png') == icon.read_bytes(), 'Incorrect Code icon')
         launcher = archive.read('native/launcher')

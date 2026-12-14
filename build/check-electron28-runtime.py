@@ -36,4 +36,5 @@ with tarfile.open(archive, 'r:gz') as package, zipfile.ZipFile('out/Code.bar') a
                  'LICENSES.chromium.html','libstdc++.so.6','libatomic.so.3','libgcc_s.so.1',
                  'libasound.so.2','bin/bb10-file-picker','bin/bb10-flite'):
         assert 'native/runtime/' + path in files, path
+    assert files['native/runtime/LICENSE.bb10'] == hashlib.sha256(Path('LICENSE').read_bytes()).digest()
     print('Verified', len(files), 'files. Shared runtime assets and ARM engine match Code.bar')

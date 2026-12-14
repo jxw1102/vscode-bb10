@@ -4,6 +4,8 @@ Development runtime for ARMv7 QNX. The launcher, Electron binary, shared librari
 
 Only run trusted applications and content. This port uses the BlackBerry application sandbox. The Chromium renderer sandbox is unavailable and the launcher passes `--no-sandbox`. Native Node modules require ARMv7 QNX builds compatible with this Electron version.
 
+The original BB10 port code is MIT licensed. See [LICENSE.bb10](native/runtime/LICENSE.bb10). Keep the upstream license files with the runtime when distributing an application.
+
 ## Package an app
 
 1. Copy your Electron app into `native/runtime/resources/app/` with its `package.json` and main script. Alternatively place a packaged `app.asar` and its unpacked dependencies in `native/runtime/resources/`.

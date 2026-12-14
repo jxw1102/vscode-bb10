@@ -59,6 +59,7 @@ stage_runtime() {
         "$stage" "${libraries[@]}" --file-picker out/bb10-file-picker \
         --speech-helper out/bb10-flite "$@"
     python3 build/set-qnx-stack.py "$stage/runtime/electron"
+    cp LICENSE "$stage/runtime/LICENSE.bb10"
     cp .work/chromium-build/src/electron/LICENSE "$stage/runtime/LICENSE"
     cp "$credits" "$stage/runtime/LICENSES.chromium.html"
     cp .work/flite-2.2/COPYING "$stage/runtime/LICENSE.flite"
@@ -110,7 +111,7 @@ build/build-process-list.sh "$scratch/bb10-process-list"
 "$cross_bin-gcc" -std=c11 -D_QNX_SOURCE \
     -Wall -Wextra -Werror -O2 packaging/bb10-node.c -o "$scratch/node"
 sips -z 86 86 packaging/Code.png --out "$scratch/code-icon.png" >/dev/null
-package_app Code.bar "$code_id" 'Code' 1.88.1 45 'CyberBerry' \
+package_app Code.bar "$code_id" 'Code' 1.88.1 46 'CyberBerry' \
     'Code brings the Visual Studio Code experience to BlackBerry 10. Built on Code – OSS and adapted for the BlackBerry keyboard, it puts a familiar editor, Git and an integrated terminal in your pocket.' \
     --uri-scheme code-oss --uri-target "$code_id.uri" \
     --app "$code_app" --icon "$scratch/code-icon.png" --tools out/git-bb10-http2 \
