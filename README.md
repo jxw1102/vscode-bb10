@@ -4,11 +4,13 @@ The Passport development BAR bundles Code - OSS 1.88.1, Electron 28.2.0 and loca
 
 ## Electron 28 runtime
 
-Run `build/package-electron28.sh --runtime-only` for the [ARMv7 runtime archive](out/electron-28.2.0-bb10-armv7.tar.gz). It includes a generic launcher, libraries, assets, licenses and the BAR packaging script. See the [runtime instructions](packaging/Electron28-runtime.md). Run `python3 build/check-electron28-runtime.py` after packaging both artifacts to compare the engine and common assets.
+Run `build/package-electron28.sh --runtime-only` to create the ARMv7 runtime archive at `out/electron-28.2.0-bb10-armv7.tar.gz`. It includes a generic launcher, libraries, assets, licenses and the BAR packaging script. See the [runtime instructions](packaging/Electron28-runtime.md). Run `python3 build/check-electron28-runtime.py` after packaging both artifacts to compare the engine and common assets.
 
 ## Passport development build
 
-Use [Code.bar](out/Code.bar) with the rooted Passport installer `barinstall.sh`. To package the staged runtime and editor, run `build/package-electron28.sh --code-oss-only`. The script sets the 4 MiB main stack reservation in the staged executable. Increment the build number for each device update.
+Use the locally built `out/Code.bar` with the rooted Passport installer `barinstall.sh`. To package the staged runtime and editor, run `build/package-electron28.sh --code-oss-only`. The script sets the 4 MiB main stack reservation in the staged executable. Increment the build number for each device update.
+
+Before replacing the previous BAR, the packager checks the ARM executables, package identity, icon, workbench checksums, BB10 input support and bundled SSH extension. Run `shasum -a 256 -c out/Code.bar.sha256` to check the resulting file. To inspect an archived package locally, run `python3 build/check-code-bar.py out/Code.bar 45` with its corresponding build number.
 
 **Use only trusted local files and extensions.** The BB10 application sandbox applies. This development launcher uses Chromium's `--no-sandbox` because the BB10 renderer sandbox is unavailable. GPU work runs inside the browser process so EGL can access the QNX Screen window. The launcher limits V8 to the baseline compiler for older testing runtimes. Builds 21 and 22 keep that limit. The optimized runtime uses normal V8 tiering when development assertions are disabled.
 

@@ -32,6 +32,7 @@ if ! test -s "$credits" || rg -Fq 'This is sample credits page.' "$credits"; the
     printf 'Build the Chromium credits for Electron 28 before packaging.\n' >&2
     exit 1
 fi
+grep -Fxq '#define ELECTRON_VERSION_STRING "28.2.0"' "$build_dir/gen/electron/electron_version.h"
 if ! "$runtime_only"; then
     python3 build/check-node-addon-exports.py "$cross_bin-readelf" "$build_dir/electron" "$code_app"
 fi
@@ -64,7 +65,6 @@ stage_runtime() {
 }
 
 if "$runtime_only"; then
-    grep -Fxq '#define ELECTRON_VERSION_STRING "28.2.0"' "$build_dir/gen/electron/electron_version.h"
     "$cross_bin-gcc" -std=c11 -D_QNX_SOURCE -DBB10_ELECTRON28_RUNTIME \
         -Wall -Wextra -Werror -O2 packaging/electron-launcher.c -o "$scratch/launcher"
     kit=electron-28.2.0-bb10-armv7
@@ -87,7 +87,13 @@ package_app() {
         --id "$id" --name "$name" --version "$version" --build-id "$build_id" --author "$author" --description "$description" \
         --permission access_shared --permission access_internet --permission record_audio \
         --permission post_notification
+    if [[ "$filename" == Code.bar ]]; then
+        python3 build/deploy-passport.py "$scratch/$filename" --check
+        python3 build/check-code-bar.py "$scratch/$filename" "$build_id" --icon "$scratch/code-icon.png"
+        python3 build/check-remote-bar.py "$scratch/$filename"
+    fi
     mv "$scratch/$filename" "out/$filename"
+    shasum -a 256 "out/$filename" >"out/$filename.sha256"
 }
 
 code_id=org.codeoss.bb10.legacy
