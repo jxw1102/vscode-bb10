@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="486" viewBox="0 0 720 486" role="img" aria-labelledby="title description">
+  <title id="title">Two apps on the Electron port for BlackBerry 10</title>
+  <desc id="description">Code and Obsidian package Electron independently. Chromium and Node.js use the QNX port for display, input and file access.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#101e33"/><stop offset="1" stop-color="#101323"/></linearGradient>
+    <marker id="arrow" markerWidth="7" markerHeight="7" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#91a9c8"/></marker>
+  </defs>
+  <rect width="720" height="486" rx="22" fill="url(#bg)"/>
+  <g fill="none" stroke="#91a9c8" stroke-width="2.5" marker-end="url(#arrow)">
+    <path d="M188 115V151"/><path d="M532 115V151"/><path d="M360 333V370"/>
+  </g>
+  <g font-family="Arial, Helvetica, sans-serif" fill="#f3f7ff">
+    <rect x="26" y="26" width="324" height="89" rx="14" fill="#10304a" stroke="#388fc5"/>
+    <path d="M69 56L54 71L69 86M95 56L110 71L95 86M88 51L76 91" stroke="#63d2ff" stroke-width="5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="135" y="65" font-size="29" font-weight="bold">Code</text>
+    <text x="135" y="93" font-size="21" fill="#a5ddff">Code - OSS 1.88.1</text>
+    <rect x="370" y="26" width="324" height="89" rx="14" fill="#2b2349" stroke="#8768cb"/>
+    <g fill="none" stroke="#c4a4ff" stroke-width="3.5" stroke-linejoin="round">
+      <path d="M409 48H449Q455 48 455 54V89Q455 94 449 94H409Q403 94 403 88V54Q403 48 409 48ZM416 48V94M426 62H445M426 73H439"/>
+    </g>
+    <text x="481" y="65" font-size="29" font-weight="bold">Obsidian</text>
+    <text x="481" y="93" font-size="21" fill="#d2c1ff">Desktop 1.5.12</text>
+    <rect x="26" y="155" width="668" height="178" rx="16" stroke="#526a8d" fill="#1c2a42"/>
+    <g text-anchor="middle">
+      <text x="360" y="198" font-size="30" font-weight="bold">Electron 28.2.0</text>
+      <rect x="44" y="220" width="306" height="94" rx="11" fill="#111d31"/>
+      <rect x="370" y="220" width="306" height="94" rx="11" fill="#111d31"/>
+      <text x="197" y="258" font-size="26" font-weight="bold">Chromium</text>
+      <text x="197" y="291" font-size="21" fill="#b9c9e2">Layout and drawing</text>
+      <text x="523" y="258" font-size="26" font-weight="bold">Node.js</text>
+      <text x="523" y="291" font-size="21" fill="#b9c9e2">Files and processes</text>
+      <rect x="26" y="375" width="668" height="87" rx="14" fill="#103333" stroke="#3b9c91"/>
+      <text x="360" y="412" font-size="27" font-weight="bold" fill="#8af2d7">BlackBerry 10 · QNX ARMv7</text>
+      <text x="360" y="443" font-size="21" fill="#c1e8e4">Screen  ·  Touch  ·  Keyboard  ·  Storage</text>
+    </g>
+  </g>
+</svg>

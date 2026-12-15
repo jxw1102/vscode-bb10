@@ -54,9 +54,11 @@ with tempfile.TemporaryDirectory(dir='/tmp',prefix='bb-local-') as name:
         from bb10_preview import PRE, adapt_preview, replace_script
         adapt_preview(app)
         def drop_events(html):
-            assert html.count("controller.postMessage({ channel: 'version' });") == 2
-            start = html.index('const postVersionMessage =')
-            html = html[:start] + html[start:].replace("controller.postMessage({ channel: 'version' });", '/* drop first version request */', 1)
+            assert html.count("controller.postMessage({ channel: 'version' });") == 1
+            start = html.index('const retryWorkerVersion =')
+            html = html[:start] + 'let dropped = false;' + html[start:]
+            html = html[:start] + html[start:].replace("controller.postMessage({ channel: 'version' });", 'if (dropped) controller.postMessage({ channel: "version" }); else dropped = true;', 1)
+            html = html.replace('setInterval(retryWorkerVersion, 2000)', 'setInterval(retryWorkerVersion, 4000)')
             return html.replace("newFrame.addEventListener('load', finishPlaceholder);", '').replace(
                 "assertIsDefined(newFrame.contentWindow).addEventListener('DOMContentLoaded', finishPlaceholder, {once:true});", '')
         replace_script(app / PRE, drop_events)
@@ -70,14 +72,29 @@ if(process.env.BB10_LOCAL_PHASE==='edit') app.once('browser-window-created',(_,w
   const page=win.webContents;
   const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
   (async()=>{
-    for(const title of ['Offline preview','Updated preview','Detached','Reopened preview']){
+    const loading=process.env.BB10_TEST_PREVIEW_RETRY ? ['Loading text'] : [];
+    for(const title of [...loading,'Offline preview','Updated preview','Detached','Reopened preview']){
 
       while(!page.isDestroyed()){
         const previews=page.mainFrame.frames.filter(frame=>frame.url.startsWith('vscode-webview:'));
         let rendered=title==='Detached' && previews.length===0;
         for(const frame of previews){
           try {
+            if(title==='Loading text'){
+              // Inspect the sandbox's source from the host, without running scripts inside it.
+              if(frame.frames.some(child=>child.url==='about:srcdoc') && await frame.executeJavaScript(`(()=>{
+                const loading=document.querySelector('#bb10-markdown-text');
+                if(!loading || loading.getAttribute('sandbox')!=='' || !loading.clientHeight)return false;
+                const doc=new DOMParser().parseFromString(loading.srcdoc,'text/html');
+                return doc.querySelector('h1')?.textContent.trim()==='Offline preview' && !doc.querySelector('img,script,link');
+              })()`)){
+                console.log('Read-only Markdown heading visible before delayed worker reply');
+                rendered=true;
+              }
+              continue;
+            }
             const result=await frame.executeJavaScript(`(()=>{
+              if(document.querySelector('#bb10-markdown-text')) return [];
               const doc=document.querySelector('iframe#active-frame')?.contentDocument;
               return [doc?.querySelector('h1')?.textContent,doc?.querySelector('img')?.naturalWidth];
             })()`);
@@ -143,6 +160,8 @@ require('fs').writeFileSync('result.json',JSON.stringify({total:calculate(20),pl
         '-c','commit.gpgsign=false','commit','-qm','Initial']]:
         sp.run(['git',*args],check=True,cwd=folder)
     env = {k:v for k,v in os.environ.items() if k in ('PATH','USER','LANG','TMPDIR','LOGNAME')}
+    if os.getenv('BB10_TEST_PREVIEW_RETRY'):
+        env['BB10_TEST_PREVIEW_RETRY'] = '1'
     env.update(HOME=str(root/'home'), BB10_LOCAL_FOLDER=str(folder))
     # Match the BB10 node launcher with the host build of the same Electron.
     (root/'bin').mkdir()

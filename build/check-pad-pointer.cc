@@ -1,5 +1,6 @@
 // c++ -std=c++17 -I.work/chromium-build/src build/check-pad-pointer.cc -o out/check-pad-pointer
 #include "ui/ozone/platform/qnx_screen/qnx_pad_pointer.h"
+#include "ui/ozone/platform/qnx_screen/qnx_screen_sizes.h"
 #include <cassert>
 int main() {
   ui::QnxPadPointer p;
@@ -60,6 +61,36 @@ int main() {
   assert(p.x() == 719 && p.y() == 0);
   ui::QnxScreenSwipe swipe;
   using R = ui::QnxScreenSwipe::Result;
+  // Check physical output coordinates on Classic, legacy and native Passport.
+  for (int panel : {720, 1440}) {
+    const char* size = panel == 720 ? "720" : "1440";
+    setenv("QNX_SCREEN_OUTPUT_WIDTH", size, 1);
+    setenv("QNX_SCREEN_OUTPUT_HEIGHT", size, 1);
+    setenv("QNX_SCREEN_WIDTH", "720", 1);
+    setenv("QNX_SCREEN_HEIGHT", "720", 1);
+    for (int scale = 1; scale <= panel / 720; ++scale) {
+      if (scale == 2) setenv("BB10_CODE_PANEL_2X", "1", 1);
+      else unsetenv("BB10_CODE_PANEL_2X");
+      int width, height, x, y;
+      ui::QnxScreenGetRenderSize(&width, &height);
+      assert(width == 720 * scale && height == width);
+      ui::QnxScreenMapOutputToRender(panel - 1, panel / 2, &x, &y);
+      assert(x == width - 1 && y == height / 2);
+    }
+  }
+  ui::QnxPadPointer native;
+  native.Configure(1440, 1440, 2);
+  native.Begin(3, 200, 1700, 600);
+  assert(native.Move(3, 240, 1710) == A::kMotion);
+  assert(native.x()/2 == 373 && native.y()/2 == 367);
+  ui::QnxScreenSwipe scaled;
+  scaled.SetScale(2);
+  scaled.Begin(1, 300, 980, 0);
+  assert(scaled.Move(1, 300, 969, 20) == R::kTouch);
+  assert(scaled.Move(1, 300, 939, 40) == R::kStartWheel);
+  assert(scaled.delta_y() == -20);
+  assert(scaled.Move(1, 300, 938, 60) == R::kWheel);
+  assert(scaled.delta_y() == -1);
   swipe.Begin(1, 150, 490, 0);
   assert(swipe.Move(1, 150, 495, 60) == R::kTouch);
   assert(swipe.End(1) == R::kTouch);

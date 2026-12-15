@@ -39,6 +39,24 @@ with tempfile.TemporaryDirectory(prefix='bb-ssh-', dir=Path.home()) as tmp:
         if args.stage_build >= 55 and canvas not in switches:
             switches.append(canvas)
     product = json.loads((app/'product.json').read_text())
+    if product.get('bb10Build',0) >= 80:
+        # Instrument only the disposable client. Pause the actual SSH workspace
+        # protocol and drive the long-outage UI without waiting for its deadline.
+        import base64, hashlib
+        name='vs/workbench/workbench.desktop.main.js'
+        workbench=app/'out'/name
+        code=workbench.read_text()
+        for old,new in [
+            # Use Code's custom context menus on the Mac test host too.
+            ('!d.isMacintosh&&!(0,m.hasNativeTitlebar)(_)','true'),
+            ('K._instances.push(this),','K._instances.push(this),globalThis.__bb10TestConnections=K._instances,'),
+            ('Le.onDidStateChange(Me=>{switch(Fe?.stopTimer()', '(globalThis.__bb10Commands=Se,Le).onDidStateChange(globalThis.__bb10State=Me=>{switch(Fe?.stopTimer()')]:
+            assert code.count(old)==1,old
+            code=code.replace(old,new)
+        workbench.write_text(code)
+        product['checksums'][name]=base64.b64encode(hashlib.sha256(workbench.read_bytes()).digest()).decode().rstrip('=')
+        (app/'product.json').write_text(json.dumps(product))
+        shutil.copy('build/check-ssh-interruption.cjs',app/'interruption.cjs')
     if product.get('bb10Build',0) >= 58:
         # Keep test sessions away from the user's real CLI accounts. Only the
         # copied extension sees this temporary path and disposable fake CLI.
@@ -155,6 +173,25 @@ if(process.env.BB10_TEST_ATTEMPT==='recent'){
           path.click();
           return true;
         })()`),'remote Recent row');
+        if(process.env.BB10_TEST_CLOSE_REMOTE==='yes'){
+          const marker=process.env.BB10_TEST_REPORT+'.ready';
+          await until(()=>fs.existsSync(marker),'restored SSH workspace');
+          await until(()=>win.webContents.executeJavaScript(
+            '!!globalThis.__bb10Commands && globalThis.__bb10TestConnections?.length>=2'
+          ),'ready SSH command service and both connections');
+          const started=Date.now();
+          const submitted=await win.webContents.executeJavaScript(`(()=>{
+            const connections=globalThis.__bb10TestConnections;
+            if(!globalThis.__bb10Commands || connections.length<2)return false;
+            for(const c of connections)c.protocol.pauseSocketWriting();
+            globalThis.__bb10State({type:0,millisSinceLastIncomingData:45000});
+            globalThis.__bb10Commands.executeCommand('workbench.action.remote.close');
+            return true;
+          })()`);
+          if(!submitted)throw Error('Missing active SSH connection or command service');
+          await until(()=>fs.existsSync(process.env.BB10_TEST_REPORT),'local window after interrupted SSH');
+          console.log('REMOTE_TEST: local window after paused SSH close in '+(Date.now()-started)+'ms');
+        }
       }catch(e){console.error(e);app.exit(1)}
     });
   });
@@ -177,6 +214,8 @@ app.once('browser-window-created',(_,win)=>{
       }catch{return false;}
     },'verified loopback host fingerprint dialog');
     fs.writeFileSync(folder+'../verified-loopback','passed');
+    if(process.env.BB10_TEST_INTERRUPTION==='yes')
+      await require('./interruption.cjs')(win,folder,until,wait);
     console.log('REMOTE_TEST: SSH dialog displayed the expected host and fingerprint, Connect and Cancel');
   })().catch(error=>{console.error(error);app.exit(1);});
 });
@@ -336,6 +375,13 @@ exports.activate = () => {
     try {
       if(process.env.BB10_TEST_ATTEMPT==='recent'){
         const uri=vscode.workspace.workspaceFolders?.[0]?.uri;
+        if(!uri && process.env.BB10_TEST_CLOSE_REMOTE==='yes' && fs.existsSync(report+'.ready')){
+          if(vscode.env.remoteName)throw Error('Remote authority retained after close');
+          console.log('REMOTE_TEST: closed disconnected SSH workspace to local window');
+          fs.writeFileSync(report,'passed');
+          await vscode.commands.executeCommand('workbench.action.quit');
+          return;
+        }
         if(uri?.scheme==='file'){
           await vscode.commands.executeCommand('workbench.action.openWalkthrough');
           return;
@@ -343,6 +389,10 @@ exports.activate = () => {
         if(uri?.scheme!=='vscode-remote'||uri.authority!==process.env.BB10_RECENT_AUTHORITY ||
            !(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(uri,'example.js'))).length)
           throw Error('Recent link did not open the original remote folder');
+        if(process.env.BB10_TEST_CLOSE_REMOTE==='yes'){
+          fs.writeFileSync(report+'.ready','ready');
+          return;
+        }
       }else await require('./check.cjs').run();
       fs.writeFileSync(report,'passed');
     } catch (error) {
@@ -435,6 +485,8 @@ SetEnv HOME={home} ZDOTDIR={home} BB10_TEST_SERVER=loopback
                 env['BB10_TEST_TEXT_CHAT']='yes'
             if product.get('bb10Build',0) >= 78:
                 env['BB10_TEST_HOST_TOOLS']='yes'
+            if product.get('bb10Build',0)>=80:
+                env['BB10_TEST_INTERRUPTION']='yes'
             if product.get('bb10Build',0)>=63:
                 env['BB10_TEST_LIMITS']='yes'
             if args.ollama_model:
@@ -513,6 +565,8 @@ SetEnv HOME={home} ZDOTDIR={home} BB10_TEST_SERVER=loopback
                 local = root/'local'
                 local.mkdir()
                 report = root/'recent-result'
+                if product.get('bb10Build',0)>=83:
+                    env['BB10_TEST_CLOSE_REMOTE']='yes'
                 env.update(BB10_TEST_ATTEMPT='recent',BB10_TEST_REPORT=str(report),
                            BB10_RECENT_AUTHORITY=authority)
                 editor = sp.Popen([electron,*switches,'--user-data-dir='+str(profile),
@@ -520,6 +574,9 @@ SetEnv HOME={home} ZDOTDIR={home} BB10_TEST_SERVER=loopback
                     '--disable-workspace-trust','--disable-telemetry',local],env=env,stdout=output,
                     stderr=sp.STDOUT,start_new_session=True)
                 result = editor.wait(timeout=55)
+                if result or not report.is_file():
+                    print('Recent session exit',result,'remote opened',Path(str(report)+'.ready').exists())
+                    print((root/'client.log').read_text(errors='replace')[-950:])
                 assert result==0 and report.is_file() and report.read_text()=='passed', (
                     report.read_text() if report.is_file() else 'Remote Recent link failed')
                 print('Opened SSH folder from a local Welcome page and read a file in the same window')

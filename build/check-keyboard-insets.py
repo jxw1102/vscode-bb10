@@ -18,7 +18,9 @@ struct Rect {
   Rect(int, int t, int, int h): top(t), height(h) {}
 };
 }
-void QnxScreenGetRenderSize(int* w, int* h) { *w = *h = 720; }
+int scale = 1;
+int QnxScreenDeviceScale() { return scale; }
+void QnxScreenGetRenderSize(int* w, int* h) { *w = *h = 720 * scale; }
 void QnxScreenGetOutputSize(int* w, int* h) { *w = *h = 1440; }
 std::vector<int> insets;
 void NotifyQnxKeyboardHeight(int height) { insets.push_back(height); }
@@ -41,7 +43,9 @@ struct QnxVirtualKeyboardController {
 };
 ''' + source[start:end] + r'''
 int main() {
-  for (bool code : {true,false}) {
+  for (int mode : {0,1,2}) {
+    const bool code = mode != 0;
+    scale = mode == 2 ? 2 : 1;
     if (code) setenv("BB10_CODE_RUNTIME", "/fixture", 1);
     else unsetenv("BB10_CODE_RUNTIME");
     Input input;
@@ -53,7 +57,7 @@ int main() {
     for (int height : {144,360,144}) {
       controller.UpdateKeyboardHeight(height);
       controller.NotifyVisible();
-      assert(controller.observers_[0].top == 720-height/2);
+      assert(controller.observers_[0].top == (720-height/2)*scale);
     }
     controller.NotifyHidden();
     assert(controller.observers_[0].top == 720);

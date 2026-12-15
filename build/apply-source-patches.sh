@@ -118,6 +118,10 @@ apply "$src" "$project/patches/chromium/bb10-input-health.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-frame-recovery.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-code-frame-limit.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-activation-ack.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-native-panel.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-obsidian-input.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-obsidian-keyboard.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-obsidian-render.patch" "$berry"
 git -C "$src" show "$berry:deploy/patches/skia-qnx-bb10.patch" > "$project/out/berry-skia.patch"
 apply "$src/third_party/skia" "$project/out/berry-skia.patch" 349c1179c43ef46f2804404952b9460dc007d76a
 apply "$src/third_party/skia" "$project/patches/skia/bb10-native-fontconfig.patch" 349c1179c43ef46f2804404952b9460dc007d76a

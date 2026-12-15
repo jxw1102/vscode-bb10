@@ -1,0 +1,109 @@
+--- a/main.js
++++ b/main.js
+@@ -9,4 +9,44 @@
+ electron.remote = require('@electron/remote/main');
+ let {app, protocol, net, remote} = electron;
++
++// Use a writable profile inside the BB10 application sandbox.
++let isBB10 = process.platform === 'qnx';
++let home = process.env.HOME;
++let profile = path.join(isBB10 ? home : path.join(home, 'data'), 'obsidian');
++let sandbox = isBB10 ? path.dirname(home) : home;
++fs.mkdirSync(profile, {recursive: true});
++app.setPath('userData', profile);
++app.setPath('sessionData', profile);
++app.disableHardwareAcceleration();
++app.commandLine.appendSwitch('disable-accelerated-2d-canvas');
++
++// The BB10 launcher owns the window and protocol registration.
++app.setAsDefaultProtocolClient = () => false;
++if (isBB10) {
++    // Navigator activates the running app. Chromium's socket path exceeds
++    // the QNX limit inside the application sandbox.
++    app.requestSingleInstanceLock = () => true;
++    require('./bb10-controls.cjs')(app);
++}
++app.on('browser-window-created', (_, win) => {
++    win.setMenuBarVisibility(false);
++    win.maximize();
++});
++
++let config = path.join(profile, 'obsidian.json');
++if (!fs.existsSync(config)) {
++    let settings = {};
++    // Never auto-open an existing shared folder containing unknown plugins.
++    let vault = path.join(sandbox, 'shared', 'documents', 'Obsidian');
++    try {
++        fs.mkdirSync(vault);
++        let id = crypto.randomBytes(8).toString('hex');
++        settings.vaults = {[id]: {path: vault, ts: Date.now(), open: true}};
++    } catch (error) {
++        // Use the standard vault picker for existing vaults or denied access.
++        console.warn('Select a vault in Obsidian:', error.message);
++    }
++    fs.writeFileSync(config, JSON.stringify(settings), {flag: 'wx'});
++}
+ 
+ remote.initialize();
+@@ -399,56 +439,9 @@
+ 
+ // Actual startup routine
+-setInterval(queueUpdate, 60 * 60 * 1000);
++// This offline BAR uses only the bundled, tested app version.
+ 
+ let asarPath = path.join(APP_PATH, 'obsidian.asar');
+-let updatedAsarPath = '';
+-let updatedAsarVersion = '';
+-
+-// Check if we have an updated asar to replace the built-in one
+-try {
+-	let candidateFile = '';
+-	let version = '';
+-	let stat = fs.statSync(dataPath);
+-	if (stat.isDirectory()) {
+-		let files = fs.readdirSync(dataPath, {withFileTypes: true});
+-		for (let file of files) {
+-			let filename = file.name;
+-			if (file.isFile() && filename.startsWith('obsidian-') && filename.endsWith('.asar')) {
+-				let newVersion = extractVersion(filename);
+-				if (isV2MoreRecent(version, newVersion)) {
+-					candidateFile = filename;
+-					version = newVersion;
+-				}
+-			}
+-		}
+-	}
+-
+-	// We found an updated asar
+-	if (isV2MoreRecent(app.getVersion(), version)) {
+-		updatedAsarPath = path.join(dataPath, candidateFile);
+-		updatedAsarVersion = version;
+-	}
+-} catch (e) {
+-	if (e.code !== 'ENOENT') {
+-		console.error(e);
+-	}
+-}
+-
+-let success = false;
+-if (updatedAsarPath) {
+-	log('Loading updated app package', updatedAsarPath);
+-	success = loadApp(updatedAsarPath);
+-	currentPackageVersion = updatedAsarVersion;
+-}
+-
+-if (!success) {
+-	log('Loading main app package', asarPath);
+-	success = loadApp(asarPath);
+-}
+-
+-if (!success) {
+-	log('Failed to load both app packages.');
+-}
+-
+-queueUpdate();
+-updateEvents.on('check', () => queueUpdate(true));
++log('Loading bundled app package', asarPath);
++if (!loadApp(asarPath)) {
++    throw new Error('Failed to load bundled Obsidian');
++}

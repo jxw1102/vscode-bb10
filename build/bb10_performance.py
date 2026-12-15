@@ -55,6 +55,28 @@ def adapt_client(app):
     data = replace_once(data, start, start.replace('(){', '(){\n' + (PORT/'file-batch.js').read_text()))
     data = replace_once(data, 'this._onDidChange.fire((0,y.reviveFileChanges)(i))',
                         'deliver((0,y.reviveFileChanges)(i))')
+    # In 1.88.1 reconnect progress defaults to a blocking dialog (20)
+    # unless Quick Input is open. Keep the same actions in a notification
+    # (15), including when retries are exhausted. Never auto-reload a draft.
+    data = replace_once(data, 'Me||(Me=Oe?15:20),new te(fe,Me,_e,',
+                        'Me||(Me=15),new te(fe,Me,_e,')
+    data = replace_once(data,
+        'be.confirm({type:v.default.Error,message:t.localize(13,null),primaryButton:t.localize(14,null)})'
+        '.then(Re=>{Re.confirmed&&Se.executeCommand(p.ReloadWindowAction.ID)})',
+        'Fe=Pe(15,[Te],t.localize(13,null))')
+    # The built-in disconnect action must not ask the stalled extension
+    # host to activate before it can return to a local window.
+    data = replace_once(data,
+        'E.CommandsRegistry.getCommand(m)?this._extensionService.activationEventIsDone(i)?',
+        'E.CommandsRegistry.getCommand(m)?((m==="workbench.action.remote.close"||m==="workbench.action.remote.showMenu")'
+        '&&this._extensionService._environmentService?.remoteAuthority?.startsWith("ssh-remote+"))'
+        '||this._extensionService.activationEventIsDone(i)?')
+    # Only already-registered UI actions can use the immediate dispatch
+    # path. Keep activation and the normal wait for remote/extension commands.
+    data = replace_once(data, 'this._extensionHostIsReady?(await this._extensionService.activateByEvent(i),',
+        'this._extensionHostIsReady&&!(this._extensionService._environmentService?.remoteAuthority?.startsWith("ssh-remote+")'
+        '&&/^(?:type|default:type|paste|cut|undo|redo|selectAll|deleteLeft|deleteRight|cursor(?:Left|Right|Up|Down|Home|End|PageUp|PageDown)(?:Select)?|scroll(?:Up|Down|Left|Right|PageUp|PageDown)|workbench\\.action\\.(?:showCommands|quickOpen|toggleSidebarVisibility|togglePanel|focusActiveEditorGroup))$/.test(m))'
+        '?(await this._extensionService.activateByEvent(i),')
     # SSH providers already deliver complete Markdown answers. Use the
     # built-in full renderer instead of re-parsing each answer every 50ms.
     data = replace_once(data, '&&(!me.isComplete||me.renderData)&&me.response.value.length)',

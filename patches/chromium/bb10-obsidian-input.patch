@@ -1,0 +1,141 @@
+--- a/ui/ozone/platform/qnx_screen/qnx_input_method.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_input_method.cc
+@@ -3,6 +3,7 @@
+ #include "ui/ozone/platform/qnx_screen/qnx_input_method.h"
+ 
+ #include <stdint.h>
++#include <stdlib.h>
+ 
+ #include "ui/base/ime/text_input_client.h"
+ #include "ui/events/event.h"
+@@ -58,7 +59,11 @@
+     return;
+   }
+ 
+-  if (vk->IsKeyboardVisible())
++  // On Passport a desktop editor can acquire focus without a Blink
++  // show_ime_if_needed request. Respect fields opting out of the IME.
++  if (vk->IsKeyboardVisible() ||
++      (getenv("BB10_OBSIDIAN_INPUT") &&
++       client->GetTextInputMode() != TEXT_INPUT_MODE_NONE))
+     vk->DisplayVirtualKeyboard();
+ }
+ 
+--- a/ui/ozone/platform/qnx_screen/qnx_virtual_keyboard_controller.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_virtual_keyboard_controller.cc
+@@ -168,7 +168,7 @@
+         QnxScreenGetOutputSize(&ow, &oh);
+         const int top_render = y * rh / oh;
+         const int height_render = rh - top_render;
+-        if (height_render > 0) {
++        if (height_render > 0 && (visible_ || !getenv("BB10_OBSIDIAN_INPUT"))) {
+           keyboard_height_px_ = height_render;
+           visible_ = true;
+           NotifyVisible();
+@@ -193,6 +193,8 @@
+   QnxVkLogf("VK:show\n");
+   UpdateKeyboardOptions();
+   virtualkeyboard_show();
++  if (getenv("BB10_OBSIDIAN_INPUT"))
++    visible_ = true;
+ 
+   int h = 0;
+   if (virtualkeyboard_get_height(&h) == BPS_SUCCESS && h > 0)
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.h
+@@ -4,6 +4,7 @@
+ #ifndef UI_OZONE_PLATFORM_QNX_SCREEN_QNX_SCREEN_EVENT_SOURCE_H_
+ #define UI_OZONE_PLATFORM_QNX_SCREEN_QNX_SCREEN_EVENT_SOURCE_H_
+ 
++#include <map>
+ #include <set>
+ #include <screen/screen.h>
+ 
+@@ -46,6 +47,12 @@
+   int64_t last_hover_ms_ = 0;
+   QnxPadPointer pad_;
+   QnxScreenSwipe swipe_;
++  struct Contact {
++    screen_window_t window;
++    int x, y;
++  };
++  std::map<int, Contact> contacts_;
++  void CancelContact(int id);
+   bool pad_down_ = false;
+   bool joystick_down_ = false;
+   bool classic_ = false;
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -378,6 +378,10 @@
+           break;
+         }
+         case NAVIGATOR_WINDOW_INACTIVE:
++          while (!contacts_.empty())
++            CancelContact(contacts_.begin()->first);
++          if (getenv("BB10_OBSIDIAN_INPUT"))
++            swipe_.Reset();
+           SetKeypadSessionActive(false);
+           break;
+         case NAVIGATOR_WINDOW_ACTIVE:
+@@ -395,6 +399,8 @@
+           if (!foreground_) {
+             joystick_down_ = false;
+             unsetenv("BB10_PAD_HOLD");
++            while (!contacts_.empty())
++              CancelContact(contacts_.begin()->first);
+             swipe_.Reset();
+             unnamed_keypad_ids_.clear();
+             if (joystick_session_) {
+@@ -641,6 +647,19 @@
+   return true;
+ }
+ 
++// Navigator and the keyboard can take a contact without delivering its
++// release. End the old sequence before Aura sees the same ID again.
++void QnxScreenEventSource::CancelContact(int id) {
++  const Contact contact = contacts_.at(id);
++  contacts_.erase(id);
++  auto target = window_manager_->SetDispatchTarget(contact.window);
++  PointerDetails details(EventPointerType::kTouch, id, 1.0f, 1.0f, 0.0f);
++  TouchEvent cancel(ET_TOUCH_CANCELLED, gfx::Point(contact.x, contact.y),
++                    base::TimeTicks::Now(), details);
++  DispatchEvent(&cancel);
++  fprintf(stderr, "QNX:cancel interrupted touch\n");
++}
++
+ void QnxScreenEventSource::ProcessTouchEvent(screen_event_t ev, int type) {
+   base::MarkQnxProcessPumpActive();
+   const screen_window_t window = ReadEventWindow(ev);
+@@ -685,6 +704,9 @@
+   else if (type == SCREEN_EVENT_MTOUCH_MOVE) et = ET_TOUCH_MOVED;
+   int tid = 0;
+   screen_get_event_property_iv(ev, SCREEN_PROPERTY_TOUCH_ID, &tid);
++  const bool track = getenv("BB10_OBSIDIAN_INPUT") != nullptr;
++  if (track && et == ET_TOUCH_PRESSED && contacts_.count(tid))
++    CancelContact(tid);
+   PointerDetails details(EventPointerType::kTouch, tid, 1.0f, 1.0f, 0.0f);
+   auto target = window_manager_->SetDispatchTarget(window);
+   const auto now = base::TimeTicks::Now();
+@@ -706,6 +728,7 @@
+       const gfx::Point point(swipe_.x(), swipe_.y());
+       if (result == Result::kStartWheel) {
+         FlushWheel();
++        contacts_.erase(tid);
+         TouchEvent cancel(ET_TOUCH_CANCELLED, point, now, details);
+         DispatchEvent(&cancel);
+       }
+@@ -715,6 +738,14 @@
+     }
+   }
+   FlushWheel();
++  if (track) {
++    if (et != ET_TOUCH_PRESSED && !contacts_.count(tid))
++      return;
++    if (et == ET_TOUCH_RELEASED)
++      contacts_.erase(tid);
++    else
++      contacts_[tid] = {window, x, y};
++  }
+   TouchEvent touch(et, gfx::Point(x, y), now, details);
+   DispatchEvent(&touch);
+ }

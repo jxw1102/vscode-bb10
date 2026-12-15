@@ -100,6 +100,35 @@ exports.run = async () => {
     assert.equal(vscode.workspace.getConfiguration('workbench').get('reduceMotion'),'on');
     console.log('REMOTE_TEST: verified reduced motion and discovery on editor open');
   }
+  if(process.env.BB10_TEST_INTERRUPTION==='yes' && process.env.BB10_TEST_ATTEMPT==='1'){
+    const mark=name=>path.join(dir.fsPath,'..',name);
+    const wait=async name=>{
+      for(let i=0;i<200;i++){
+        if(fs.existsSync(mark(name)))return;
+        await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      throw Error('Missing '+name);
+    };
+    const file=vscode.Uri.joinPath(dir,'interruption.txt');
+    const text=Array.from({length:200},(_,i)=>'row '+i).join('\n');
+    await vscode.workspace.fs.writeFile(file,Buffer.from(text));
+    const doc=await vscode.workspace.openTextDocument(file);
+    await vscode.window.showTextDocument(doc);
+    fs.writeFileSync(mark('pause-ready'),'');
+    await wait('paused');
+    const pending=vscode.workspace.fs.readFile(file).then(data=>{
+      fs.writeFileSync(mark('read-finished'),'');
+      assert.equal(Buffer.from(data).toString(),text);
+    });
+    fs.writeFileSync(mark('read-started'),'');
+    await wait('resumed');
+    await pending;
+    assert(doc.isDirty && doc.getText().includes('offline-draft'));
+    await vscode.commands.executeCommand('workbench.action.files.revert');
+    await vscode.commands.executeCommand('workbench.action.closeActiveEditor');
+    await vscode.workspace.fs.delete(file);
+    console.log('REMOTE_TEST: SSH read resumed and local draft survived the interruption');
+  }
   if (process.env.BB10_TEST_AGENT === 'yes' && process.env.BB10_TEST_ATTEMPT === '1') {
     if(process.env.BB10_TEST_CHAT==='yes')await vscode.extensions.getExtension('cyberberry.ssh-agents').activate();
     const file = vscode.Uri.joinPath(dir,'.agent-session');

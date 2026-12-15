@@ -182,6 +182,12 @@ int main(int argc, char **argv) {
 
 #if defined(BB10_CODE_OSS_188_DEVELOPMENT) || defined(BB10_DESKTOP_CONTROLS)
   if (
+#if defined(BB10_CODE_OSS_188_DEVELOPMENT) || defined(BB10_OBSIDIAN_INPUT)
+      setenv("BB10_CODE_NATIVE_PANEL", "1", 1) != 0 ||
+#endif
+#ifdef BB10_OBSIDIAN_INPUT
+      setenv("BB10_OBSIDIAN_INPUT", "1", 1) != 0 ||
+#endif
       setenv("BB10_CODE_INPUT_HEALTH", "1", 1) != 0 ||
       setenv("BB10_CODE_RUNTIME", runtime, 1) != 0 ||
       setenv("BB10_CODE_TOUCH_SCROLL", "1", 1) != 0) {

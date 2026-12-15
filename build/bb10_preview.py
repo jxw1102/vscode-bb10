@@ -29,40 +29,54 @@ def adapt_preview(app):
             raise ValueError('Expected the Code 1.88.1 webview bootstrap')
         start = html.index('const postVersionMessage =')
         end = html.index('\n', html.index('};', start))
-        html = html[:start] + """let versionTimer;
+        html = html[:start] + """const expectedScript = new URL(swPath, location.href).href;
                     const retryWorkerVersion = () => {
                         const controller = navigator.serviceWorker.controller;
-                        if (controller?.scriptURL.endsWith(swPath)) {
+                        if (controller?.scriptURL === expectedScript) {
                             controller.postMessage({ channel: 'version' });
+                        } else if (registration.active?.scriptURL === expectedScript) {
+                            registration.active.postMessage({ channel: 'bb10-claim' });
                         }
                     };
-                    const postVersionMessage = controller => {
+                    const stopVersionChecks = () => {
                         clearInterval(versionTimer);
-                        versionTimer = setInterval(retryWorkerVersion, 2000);
-                        controller.postMessage({ channel: 'version' });
-                    };
-                    const versionDeadline = setTimeout(() => {
-                        clearInterval(versionTimer);
+                        clearTimeout(versionDeadline);
                         navigator.serviceWorker.removeEventListener('message', versionHandler);
-                        navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+                        navigator.serviceWorker.removeEventListener('controllerchange', retryWorkerVersion);
+                    };
+                    const versionTimer = setInterval(retryWorkerVersion, 2000);
+                    const versionDeadline = setTimeout(() => {
+                        stopVersionChecks();
                         reject(new Error('Preview worker did not respond. Reopen this preview to retry.'));
-                    }, 30000);
-                    const onControllerChange = () => {
-                        if (navigator.serviceWorker.controller?.scriptURL.endsWith(swPath)) {
-                            navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
-                            postVersionMessage(navigator.serviceWorker.controller);
-                        }
-                    };""" + html[end:]
+                    }, 30000);""" + html[end:]
         start = html.index('// At this point, either the service worker')
         end = html.index('}).catch(error =>', start)
-        html = html[:start] + """navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
-                    onControllerChange();
+        html = html[:start] + """navigator.serviceWorker.addEventListener('controllerchange', retryWorkerVersion);
+                    retryWorkerVersion();
                 """ + html[end:]
-        html = html.replace("if (event.data.channel !== 'version')", """if (event.data?.channel !== 'version' || event.source !== navigator.serviceWorker.controller)""")
-        html = html.replace("if (event.data.version === expectedWorkerVersion)", """clearTimeout(versionDeadline);
-                        clearInterval(versionTimer);
-                        navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+        html = html.replace("if (event.data.channel !== 'version')", """if (event.data?.channel !== 'version' ||
+                            event.source !== navigator.serviceWorker.controller || event.source?.scriptURL !== expectedScript)""")
+        html = html.replace("if (event.data.version === expectedWorkerVersion)", """stopVersionChecks();
                         if (event.data.version === expectedWorkerVersion)""")
+        # A literal '+' in ssh-remote+alias must survive URLSearchParams decoding.
+        start = html.index('const swPath =')
+        end = html.index('\n', start)
+        html = html[:start] + """const swPath = 'service-worker.js?' + new URLSearchParams({
+                v: expectedWorkerVersion,
+                'vscode-resource-base-authority': searchParams.get('vscode-resource-base-authority'),
+                remoteAuthority: searchParams.get('remoteAuthority') ?? ''
+            });""" + html[end:]
+        loading = (Path(__file__).resolve().parents[1] / 'ports/code-oss-1.88.1/markdown-loading.js').read_text()
+        html = html.replace('function toContentHtml(data)', loading + '\nfunction toContentHtml(data)')
+        html = html.replace('await workerReady;', """const loading = setTimeout(() => {
+                            if (currentUpdateId === updateId) showMarkdownText(data);
+                        }, 1500);
+                        try { await workerReady; } finally { clearTimeout(loading); }""")
+        html = html.replace('console.error(`Webview fatal error:', """if (currentUpdateId !== updateId) return;
+                        if (document.getElementById('bb10-markdown-text') || showMarkdownText(data)) return;
+                        console.error(`Webview fatal error:""")
+        html = html.replace("newFrame.setAttribute('id', 'active-frame');",
+                            "document.getElementById('bb10-markdown-text')?.remove(); newFrame.setAttribute('id', 'active-frame');")
         start = html.index("assertIsDefined(newFrame.contentWindow).addEventListener('DOMContentLoaded', e =>")
         end = html.index('});', start) + 3
         html = html[:start] + """// A restored frame can finish before the listener is attached.
@@ -92,6 +106,15 @@ def adapt_preview(app):
                     assertIsDefined(newFrame.contentWindow).addEventListener('DOMContentLoaded', finishPlaceholder, {once:true});
                     finishPlaceholder();""" + html[end:]
         return html
+    worker = (app / PRE).with_name('service-worker.js')
+    source = worker.read_text()
+    if 'case"bb10-claim"' not in source:
+        start = source.index('case"version":')
+        end = source.index('case"did-load-resource":', start)
+        # Reply directly to the requesting client. A second clients.get()
+        # lookup can miss a newly created preview during navigation.
+        source = source[:start] + 'case"bb10-claim":t.waitUntil(sw.clients.claim());return;case"version":t.source.postMessage({channel:"version",version:VERSION});return;' + source[end:]
+        worker.write_text(source)
     replace_script(app / PRE, adapt)
 
 

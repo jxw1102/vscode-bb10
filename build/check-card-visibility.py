@@ -13,6 +13,7 @@ fixture = r'''
 #include <cassert>
 #include <functional>
 #include <memory>
+#include <map>
 #include <vector>
 namespace content {
 enum class Visibility { HIDDEN, VISIBLE, OCCLUDED };
@@ -126,6 +127,8 @@ bool active = true;
 auto GetQnxScreenActiveGroupCallback() { return +[](const char*,bool input){active=input;}; }
 struct Input {
   struct {void Reset(){} } swipe_;
+  std::map<int,int> contacts_;
+  void CancelContact(int id) { contacts_.erase(id); }
   std::vector<int> unnamed_keypad_ids_;
   void *joystick_session_=nullptr, *keypad_session_=nullptr, *ctx_=this;
   QnxScreenWindowManager manager_;
@@ -178,10 +181,12 @@ int main() {
   setenv("BB10_PORTRAIT_ONLY","1",1);
   input.SetKeypadSessionActive(true);
   assert(input.keypad_session_ && touch_sessions==1);
+  input.contacts_[42]=1;
   input.pad_down_=input.joystick_down_=true;
   setenv("BB10_PAD_HOLD","1",1);
   input.dispatch(NAVIGATOR_WINDOW_STATE,NAVIGATOR_WINDOW_THUMBNAIL);
   assert(!input.joystick_down_ && !getenv("BB10_PAD_HOLD"));
+  assert(input.contacts_.empty());
   assert(!input.foreground_ && !active && !input.pad_down_);
   assert(!input.keypad_session_ && session_releases==1);
   assert(editor->updates==4 && editor->state==V::VISIBLE);

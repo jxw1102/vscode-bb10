@@ -16,6 +16,7 @@ fixture = r'''
 #include "ui/ozone/platform/qnx_screen/qnx_wheel_batch.h"
 #include <iostream>
 #include <set>
+#include <map>
 struct Contact { int id,x,y; };
 using screen_event_t = Contact;
 using screen_device_t = void*;
@@ -50,8 +51,20 @@ struct Point {
 };
 }
 namespace ui {
-enum EventType {ET_MOUSE_PRESSED,ET_MOUSE_RELEASED,ET_MOUSE_DRAGGED,ET_MOUSE_MOVED};
+#define QNX_TRACE_FMT(...)
+void* ReadEventWindow(Contact) { return display; }
+int screen_get_window_property_iv(void*,int,int*) { return 0; }
+using Callback = bool(*)(int,int,int);
+Callback GetQnxScreenTouchCallback() { return nullptr; }
+void NotifyQnxScreenTouchGesture(bool,bool) {}
+enum class EventPointerType { kTouch };
+struct PointerDetails { PointerDetails(EventPointerType,int,float,float,float) {} };
+enum EventType {ET_TOUCH_PRESSED,ET_TOUCH_RELEASED,ET_TOUCH_MOVED,ET_TOUCH_CANCELLED,ET_MOUSE_PRESSED,ET_MOUSE_RELEASED,ET_MOUSE_DRAGGED,ET_MOUSE_MOVED};
 constexpr int EF_LEFT_MOUSE_BUTTON=1, EF_RIGHT_MOUSE_BUTTON=2, EF_PRECISION_SCROLLING_DELTA=4;
+struct TouchEvent {
+  EventType type;
+  TouchEvent(EventType t,gfx::Point,base::TimeTicks,PointerDetails):type(t) {}
+};
 struct MouseWheelEvent {
   gfx::Vector2d delta;
   gfx::Point at;
@@ -100,6 +113,13 @@ struct QnxScreenEventSource {
   WindowManager wm;
   WindowManager* window_manager_=&wm;
   QnxPadPointer pad_;
+  QnxScreenSwipe swipe_;
+  struct Contact { void* window; int x,y; };
+  std::map<int,Contact> contacts_;
+  std::vector<EventType> touches;
+  void DispatchEvent(TouchEvent* e) { touches.push_back(e->type); }
+  void CancelContact(int);
+  void ProcessTouchEvent(screen_event_t,int);
   QnxCursorLayer cursor_;
   bool mouse_enabled_=true, foreground_=true, pad_down_=false, pending_hover_=false;
   int64_t last_hover_ms_=0, pad_time_=0;
@@ -126,6 +146,24 @@ int main() {
     screen.stalled=false;
     display=&screen;
     ui::QnxScreenEventSource input;
+    {
+      setenv("BB10_OBSIDIAN_INPUT","1",1);
+      setenv("BB10_CODE_TOUCH_SCROLL","1",1);
+      ui::QnxScreenEventSource test;
+      test.ProcessTouchEvent({1,30,30},SCREEN_EVENT_MTOUCH_TOUCH);
+      test.ProcessTouchEvent({1,40,40},SCREEN_EVENT_MTOUCH_TOUCH);
+      test.ProcessTouchEvent({1,40,40},SCREEN_EVENT_MTOUCH_RELEASE);
+      test.ProcessTouchEvent({1,40,40},SCREEN_EVENT_MTOUCH_RELEASE);
+      test.ProcessTouchEvent({2,20,20},SCREEN_EVENT_MTOUCH_TOUCH);
+      test.ProcessTouchEvent({2,20,60},SCREEN_EVENT_MTOUCH_MOVE);
+      test.ProcessTouchEvent({2,20,60},SCREEN_EVENT_MTOUCH_RELEASE);
+      assert(test.contacts_.empty());
+      assert((test.touches==std::vector<ui::EventType>{
+        ui::ET_TOUCH_PRESSED,ui::ET_TOUCH_CANCELLED,ui::ET_TOUCH_PRESSED,
+        ui::ET_TOUCH_RELEASED,ui::ET_TOUCH_PRESSED,ui::ET_TOUCH_CANCELLED}));
+      unsetenv("BB10_OBSIDIAN_INPUT");
+      unsetenv("BB10_CODE_TOUCH_SCROLL");
+    }
     auto& pad=input.pad_;
     pad.Configure(720,720);
     size_t count=0;
@@ -241,7 +279,7 @@ int main() {
 '''
 with tempfile.TemporaryDirectory() as tmp:
     test = Path(tmp)/'target.cc'
-    methods = ['UpdatePadButton','PositionCursor','PadMouse','QueueWheel','FlushWheel','ProcessKeypad']
+    methods = ['CancelContact','ProcessTouchEvent','UpdatePadButton','PositionCursor','PadMouse','QueueWheel','FlushWheel','ProcessKeypad']
     test.write_text(fixture+'\n'.join(map(body,methods))+checks)
     binary = test.with_suffix('')
     subprocess.run(['c++','-std=c++17','-pthread','-Ibuild/test-screen','-I'+str(root),

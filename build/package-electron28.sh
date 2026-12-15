@@ -137,7 +137,7 @@ build/build-process-list.sh "$scratch/bb10-process-list"
 "$cross_bin-gcc" -std=c11 -D_QNX_SOURCE \
     -Wall -Wextra -Werror -O2 packaging/bb10-node.c -o "$scratch/node"
 sips -z 86 86 packaging/Code.png --out "$scratch/code-icon.png" >/dev/null
-package_app Code.bar "$code_id" 'Code' 1.88.1 78 'CyberBerry' \
+package_app Code.bar "$code_id" 'Code' 1.88.1 83 'CyberBerry' \
     "$(cat packaging/Code-description.txt)" \
     --uri-scheme code-oss --uri-target "$code_id.uri" \
     --app "$code_app" --icon "$scratch/code-icon.png" --tools out/git-bb10-http2 \

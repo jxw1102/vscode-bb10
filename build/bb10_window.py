@@ -41,6 +41,14 @@ def adapt_window(app: Path):
         raise ValueError('Expected Code 1.88.1')
     main = app / 'out/vs/code/electron-main/main.js'
     data = main.read_bytes()
+    # Keep save/backup approval independent of the final renderer teardown.
+    finish = (Path(__file__).resolve().parents[1] / 'ports/code-oss-1.88.1/quit-window.js').read_text()
+    data = replace_once(data,
+        'R.validatedIpcMain.once(o,()=>a()),u.send("vscode:onWillUnload",{replyChannel:o,reason:d})',
+        finish + 'finishCodeUnload(R.validatedIpcMain,u,o,d,a)')
+    data = replace_once(data, 'u.send("vscode:onBeforeUnload",{okChannel:o,cancelChannel:r,reason:d})',
+        'd===2&&console.log("QNX:quit requesting approval"),'
+        'u.send("vscode:onBeforeUnload",{okChannel:o,cancelChannel:r,reason:d})')
     # Use Code's own reuse path so a dirty workspace can still veto unloading.
     # openInBrowserWindow also handles cross-authority opens which bypass the
     # preference check and explicitly request a new BrowserWindow.

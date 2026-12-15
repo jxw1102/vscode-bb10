@@ -90,6 +90,13 @@ def verify(bar, version, icon):
                     b"send('PadHold'" in strip and b"'F5'" not in strip, 'Missing hold button')
             for event in (b'bb10-menu-open', b'bb10-menu-close'):
                 require(event in js and event in strip, 'Missing menu inset event')
+        if int(version) >= 81:
+            require(b'BB10_CODE_NATIVE_PANEL' in launcher and b'BB10_CODE_PANEL_2X' in engine
+                    and b'QNX:Code panel render' in engine, 'Missing Passport native rendering')
+        if int(version) >= 80:
+            require(b'Me||(Me=15),new te(fe,Me,_e,' in js and b'Fe=Pe(15,[Te],t.localize(13,null))' in js
+                    and b'Me=Oe?15:20' not in js, 'Blocking SSH reconnect dialog')
+            require(b'__bb10TestConnections' not in js, 'Unexpected test hooks')
         if int(version) >= 75:
             require(b'b.EventType.RESIZE,event=>{event.isTrusted&&this.menubar&&' in js,
                     'Keyboard resize would dismiss the title menu')

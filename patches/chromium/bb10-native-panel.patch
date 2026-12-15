@@ -1,0 +1,168 @@
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_sizes.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_sizes.h
+@@ -17,7 +17,17 @@
+   return default_val;
+ }
+ 
++// Code and Obsidian opt in. Screen enables 2x only on Passport.
++// Keep the original display geometry for other clients and unknown panels.
++inline int QnxScreenDeviceScale() {
++  return getenv("BB10_CODE_PANEL_2X") ? 2 : 1;
++}
++
+ inline void QnxScreenGetRenderSize(int* width, int* height) {
++  if (QnxScreenDeviceScale() == 2) {
++    *width = *height = 1440;
++    return;
++  }
+   *width = QnxScreenEnvInt("QNX_SCREEN_WIDTH", 720);
+   *height = QnxScreenEnvInt("QNX_SCREEN_HEIGHT", 720);
+ }
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -122,6 +122,12 @@
+                                         reinterpret_cast<void**>(displays.data())) &&
+         !screen_get_display_property_iv(displays.front(), SCREEN_PROPERTY_SIZE, size) &&
+         size[0] == 1440 && size[1] == 1440) {
++      if (getenv("BB10_CODE_NATIVE_PANEL") &&
++          setenv("BB10_CODE_PANEL_2X", "1", 1) == 0) {
++        QnxScreenGetRenderSize(&width, &height);
++        pad_.Configure(width, height, QnxScreenDeviceScale());
++        swipe_.SetScale(QnxScreenDeviceScale());
++      }
+       has_touch_keypad_ = true;
+       SetKeypadSessionActive(true);
+     } else if (size[0] == 720 && size[1] == 720) {
+--- a/ui/ozone/platform/qnx_screen/ozone_platform_qnx_screen.cc
++++ b/ui/ozone/platform/qnx_screen/ozone_platform_qnx_screen.cc
+@@ -43,8 +43,11 @@
+     int rw = 720, rh = 720;
+     QnxScreenGetRenderSize(&rw, &rh);
+     display::Display primary(/*id=*/1);
+-    primary.set_bounds(gfx::Rect(0, 0, rw, rh));
+-    primary.set_work_area(gfx::Rect(0, 0, rw, rh));
++    primary.SetScaleAndBounds(QnxScreenDeviceScale(), gfx::Rect(0, 0, rw, rh));
++    if (getenv("BB10_CODE_NATIVE_PANEL"))
++      fprintf(stderr, "QNX:Code panel render=%dx%d scale=%d layout=%dx%d\n",
++              rw, rh, QnxScreenDeviceScale(), primary.bounds().width(),
++              primary.bounds().height());
+     display_list_.AddDisplay(primary, display::DisplayList::Type::PRIMARY);
+   }
+ 
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
+@@ -305,11 +305,11 @@
+ }
+ 
+ gfx::Rect QnxScreenWindow::GetBoundsInDIP() const {
+-  return bounds_;
++  return gfx::ScaleToRoundedRect(bounds_, 1.f / QnxScreenDeviceScale());
+ }
+ 
+ void QnxScreenWindow::SetBoundsInDIP(const gfx::Rect& bounds) {
+-  SetBoundsInPixels(bounds);
++  SetBoundsInPixels(gfx::ScaleToRoundedRect(bounds, QnxScreenDeviceScale()));
+ }
+ 
+ void QnxScreenWindow::Show(bool inactive) {
+@@ -425,11 +425,11 @@
+ void QnxScreenWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {}
+ void QnxScreenWindow::SetRestoredBoundsInDIP(const gfx::Rect& bounds) {
+   if (!bounds.IsEmpty())
+-    restore_bounds_ = bounds;
++    restore_bounds_ = gfx::ScaleToRoundedRect(bounds, QnxScreenDeviceScale());
+ }
+ 
+ gfx::Rect QnxScreenWindow::GetRestoredBoundsInDIP() const {
+-  return restore_bounds_;
++  return gfx::ScaleToRoundedRect(restore_bounds_, 1.f / QnxScreenDeviceScale());
+ }
+ 
+ void QnxScreenWindow::SetWindowIcons(const gfx::ImageSkia& window_icon,
+--- a/ui/ozone/platform/qnx_screen/qnx_virtual_keyboard_controller.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_virtual_keyboard_controller.cc
+@@ -276,7 +276,9 @@
+   const int kb_h = (keyboard_height_px_ > 0) ? keyboard_height_px_ : rh / 3;
+   const gfx::Rect keyboard_rect(0, top, rw, kb_h);
+   if (keyboard_height_px_ > 0)
+-    NotifyQnxKeyboardHeight(keyboard_height_px_);
++    // The control strip applies page zoom to a height expressed in DIP.
++    NotifyQnxKeyboardHeight((keyboard_height_px_ + QnxScreenDeviceScale() - 1) /
++                            QnxScreenDeviceScale());
+ 
+   // Code reserves keyboard space in the workbench layout. Also setting
+   // Aura bounds shrinks the visual viewport and pans the entire editor.
+--- a/ui/ozone/platform/qnx_screen/qnx_pad_pointer.h
++++ b/ui/ozone/platform/qnx_screen/qnx_pad_pointer.h
+@@ -11,7 +11,8 @@
+ class QnxPadPointer {
+  public:
+   enum class Action { kNone, kMotion, kTap, kContext, kScroll, kCaret };
+-  void Configure(int width, int height) {
++  void Configure(int width, int height, int scale = 1) {
++    scale_ = scale;
+     max_x_ = width - 1;
+     max_y_ = height - 1;
+     target_x_ = width / 2;
+@@ -26,7 +27,7 @@
+   // Keep the last content touch as the scroll target across mode switches.
+   void TouchTarget(int x, int y) {
+     Cancel();
+-    if (x >= 0 && x <= max_x_ && y >= 0 && y < max_y_ - 64) {
++    if (x >= 0 && x <= max_x_ && y >= 0 && y < max_y_ - 64 * scale_) {
+       target_x_ = x;
+       target_y_ = y;
+     }
+@@ -136,7 +137,7 @@
+     finger->x = x;
+     finger->y = y;
+     moving_ = true;
+-    return Relative(dx, dy * 2);
++    return Relative(dx * scale_, dy * 2 * scale_);
+   }
+   Action End(int id, int64_t now, bool keyboard = false) {
+     Finger* finger = Find(id);
+@@ -186,6 +187,7 @@
+   int64_t tap_until_ = 0, caret_until_ = 0;
+   int tap_x_ = 0, tap_y_ = 0, caret_dx_ = 0, caret_dy_ = 0;
+   int target_x_ = 360, target_y_ = 360;
++  int scale_ = 1;
+   int max_x_ = 719, max_y_ = 719, x2_ = 720, y2_ = 720;
+   struct Finger { int id = -1, x = 0, y = 0; };
+   Finger fingers_[2];
+@@ -205,6 +207,7 @@
+ // travel crosses the slop, cancel the pending tap before the first wheel.
+ class QnxScreenSwipe {
+  public:
++  void SetScale(int scale) { scale_ = scale; }
+   enum class Result { kTouch, kStartWheel, kWheel, kConsumed };
+   int x() const { return x_; }
+   int y() const { return y_; }
+@@ -233,15 +236,16 @@
+         return Result::kTouch;
+       }
+       const int dx = std::abs(x - x_), dy = std::abs(y - y_);
+-      if (std::max(dx, dy) < 8)
++      if (std::max(dx, dy) < 8 * scale_)
+         return Result::kTouch;
+       horizontal_ = dx > dy;
+       last_ = horizontal_ ? x_ : y_;
+       scrolling_ = true;
+     }
+     const int position = horizontal_ ? x : y;
+-    delta_ = position - last_;
+-    last_ = position;
++    // Mouse wheel deltas are logical pixels. Preserve fractional travel.
++    delta_ = (position - last_) / scale_;
++    last_ += delta_ * scale_;
+     if (!delta_)
+       return Result::kConsumed;
+     return first ? Result::kStartWheel : Result::kWheel;
+@@ -255,6 +259,7 @@
+   }
+ 
+  private:
++  int scale_ = 1;
+   int id_ = -1, x_ = 0, y_ = 0, last_ = 0, delta_ = 0;
+   int64_t started_ = 0;
+   bool scrolling_ = false, horizontal_ = false;
