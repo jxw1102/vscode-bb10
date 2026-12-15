@@ -9,6 +9,7 @@ import re
 import shlex
 import struct
 import subprocess
+import sys
 import time
 import uuid
 import zipfile
@@ -367,6 +368,8 @@ def main():
         elif not args.launch_only and not args.verify_only:
             with args.bar.open("rb") as package:
                 upload_bar(transport, variables, package)
+        if not args.launch_only and not args.verify_only:
+            subprocess.run([sys.executable, project / "build/cleanup-passport.py", transport], check=True)
         launch_script = VERIFY_LAUNCH if args.verify_only else LAUNCH
         subprocess.run([transport, remote_command(variables, launch_script)], stdin=subprocess.DEVNULL, check=True)
     except subprocess.CalledProcessError as error:

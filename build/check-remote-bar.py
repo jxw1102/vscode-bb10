@@ -1,4 +1,4 @@
-from bb10_remote_ssh import COMMIT, ID, VSIX, DIGEST, adapted_file, TARGET_HELPER
+from bb10_remote_ssh import COMMIT, ID, VSIX, DIGEST, adapted_file, TARGET_HELPER, AGENT_FILES
 import json, hashlib, zipfile, sys
 
 assert hashlib.sha256(VSIX.read_bytes()).hexdigest() == DIGEST
@@ -8,9 +8,13 @@ with zipfile.ZipFile(sys.argv[1]) as bar, zipfile.ZipFile(VSIX) as ext:
     assert product['commit'] == COMMIT and product['version'] == '1.88.1'
     assert product['serverApplicationName'] == 'code-server-oss'
     assert product['serverDataFolderName'] == '.vscode-server-oss'
+    agents = product.get('bb10Build',0) >= 61
+    if agents:
+        for helper in AGENT_FILES:
+            assert bar.read(root+'extensions/'+ID+'/lib/'+helper)==(TARGET_HELPER.parent/helper).read_bytes()
     for name in ext.namelist():
         if name.startswith('extension/') and not name.endswith('/'):
-            assert adapted_file(name, ext.read(name)) == bar.read(root+'extensions/'+ID+'/'+name.split('/',1)[1]), name
+            assert adapted_file(name, ext.read(name), agents) == bar.read(root+'extensions/'+ID+'/'+name.split('/',1)[1]), name
     p = json.loads(bar.read(root+'extensions/'+ID+'/package.json'))
     menu = p['contributes']['menus']
     assert not any(i['command'].endswith('InNewWindow') for i in menu['view/item/context'])

@@ -1,0 +1,211 @@
+{
+  "name": "ssh-agents",
+  "displayName": "SSH Coding Agents",
+  "description": "Ask questions, change project files and complete code using an agent on your SSH host.",
+  "publisher": "cyberberry",
+  "version": "0.2.0",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.88.1"
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "main": "./extension.cjs",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "cyberberry.agents.open",
+        "category": "SSH Agents",
+        "title": "Open Coding Agent",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "cyberberry.agents.resume",
+        "category": "SSH Agents",
+        "title": "Resume Agent Session"
+      },
+      {
+        "command": "github.copilot.cli.newSession",
+        "category": "SSH Agents",
+        "title": "New GitHub Copilot Session"
+      },
+      {
+        "command": "github.copilot.cli.newSessionToSide",
+        "category": "SSH Agents",
+        "title": "New GitHub Copilot Session to the Side"
+      },
+      {
+        "command": "cyberberry.agents.ask",
+        "category": "SSH Agents",
+        "title": "Ask Agent About File or Selection",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "cyberberry.agents.chat",
+        "title": "Open Chat",
+        "category": "SSH Agents",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "cyberberry.agents.provider",
+        "title": "Select Provider",
+        "category": "SSH Agents",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "cyberberry.agents.inline",
+        "title": "Suggest Code",
+        "category": "SSH Agents",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "cyberberry.agents.auto",
+        "title": "Toggle Automatic Completions",
+        "category": "SSH Agents",
+        "icon": "$(lightbulb)"
+      },
+      {
+        "command": "cyberberry.agents.edit",
+        "category": "SSH Agents",
+        "title": "Edit Selection in Chat",
+        "icon": "$(edit)"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "cyberberry.agents.open",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+        },
+        {
+          "command": "cyberberry.agents.resume",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+        },
+        {
+          "command": "github.copilot.cli.newSession",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+        },
+        {
+          "command": "github.copilot.cli.newSessionToSide",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+        },
+        {
+          "command": "cyberberry.agents.ask",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0 && resourceScheme == vscode-remote"
+        },
+        {
+          "command": "cyberberry.agents.chat",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+        },
+        {
+          "command": "cyberberry.agents.provider",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+        },
+        {
+          "command": "cyberberry.agents.inline",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+        },
+        {
+          "command": "cyberberry.agents.auto",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+        },
+        {
+          "command": "cyberberry.agents.edit",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0 && resourceScheme == vscode-remote && editorHasSelection"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "cyberberry.agents.chat",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0",
+          "group": "navigation@1"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "cyberberry.agents.edit",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0 && resourceScheme == vscode-remote && editorHasSelection",
+          "group": "navigation@1"
+        },
+        {
+          "command": "cyberberry.agents.inline",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0 && resourceScheme == vscode-remote",
+          "group": "navigation@2"
+        },
+        {
+          "command": "cyberberry.agents.ask",
+          "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0 && resourceScheme == vscode-remote",
+          "group": "navigation@3"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "cyberberry.agents.provider",
+          "when": "view == workbench.panel.chat.view.cyberberry.ssh",
+          "group": "navigation@1"
+        }
+      ]
+    },
+    "interactiveSession": [
+      {
+        "id": "cyberberry.ssh",
+        "label": "SSH Chat",
+        "when": "remoteName == ssh-remote && isWorkspaceTrusted && workspaceFolderCount > 0"
+      }
+    ],
+    "chatParticipants": [
+      {
+        "id": "cyberberry.agent",
+        "name": "agent",
+        "description": "Your remote coding assistant",
+        "isDefault": true,
+        "commands": [
+          {
+            "name": "edit",
+            "description": "Review a replacement for the selected code"
+          },
+          {
+            "name": "explain",
+            "description": "Explain the current selection"
+          },
+          {
+            "name": "provider",
+            "description": "Choose the remote provider"
+          }
+        ]
+      }
+    ],
+    "configuration": {
+      "title": "SSH Coding Agents",
+      "properties": {
+        "cyberberry.agents.useHostTools": {
+          "type": "boolean",
+          "scope": "application",
+          "default": true,
+          "description": "Use the selected agent’s tools for normal SSH chat. The agent can run commands and modify files directly under its host permissions. Disable to use editor-managed changes. Ollama always uses the editor."
+        }
+      }
+    },
+    "configurationDefaults": {
+      "git.autoRepositoryDetection": "openEditors",
+      "workbench.reduceMotion": "on",
+      "editor.smoothScrolling": false,
+      "workbench.list.smoothScrolling": false,
+      "terminal.integrated.smoothScrolling": false
+    }
+  },
+  "enabledApiProposals": [
+    "interactive",
+    "chatParticipant",
+    "defaultChatParticipant"
+  ]
+}

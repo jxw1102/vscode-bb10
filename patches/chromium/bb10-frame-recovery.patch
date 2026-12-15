@@ -1,0 +1,54 @@
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -47,6 +47,9 @@
+ #include "cc/base/features.h"
+ #include "cc/trees/compositor_commit_data.h"
+ #include "cc/trees/layer_tree_host.h"
++#if BUILDFLAG(IS_QNX)
++#include "cc/trees/layer_tree_frame_sink.h"
++#endif
+ #include "cc/trees/swap_promise.h"
+ #include "cc/trees/ukm_manager.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -4352,6 +4355,24 @@
+   return widget_base_->LayerTreeHost();
+ }
+ 
++#if BUILDFLAG(IS_QNX)
++// Only called on the renderer main thread for the live main-frame widget.
++// Recreate the output surface through cc so that the old sink's resources
++// and outstanding frame acknowledgements are retired as a unit.
++bool RecoverQnxWorkbenchFrame(WebFrameWidget* widget) {
++  auto* impl = static_cast<WebFrameWidgetImpl*>(widget);
++  auto* host = impl->LayerTreeHostForTesting();
++  if (!host || !host->IsVisible())
++    return false;
++  host->WaitForProtectedSequenceCompletion();
++  host->SetVisible(false);
++  host->ReleaseLayerTreeFrameSink();
++  host->SetVisible(true);
++  host->SetNeedsCommitWithForcedRedraw();
++  return true;
++}
++#endif
++
+ cc::LayerTreeHost* WebFrameWidgetImpl::LayerTreeHostForTesting() const {
+   return widget_base_->LayerTreeHost();
+ }
+--- a/cc/scheduler/scheduler.cc
++++ b/cc/scheduler/scheduler.cc
+@@ -264,6 +264,14 @@
+ }
+ 
+ void Scheduler::DidLoseLayerTreeFrameSink() {
++#if BUILDFLAG(IS_QNX)
++  if (getenv("BB10_CODE_INPUT_HEALTH"))
++    fprintf(stderr, "QNX:sink lost pending=%d main=%d needs_main=%d tree=%d paused=%d\n",
++            state_machine_.pending_submit_frames(),
++            static_cast<int>(state_machine_.begin_main_frame_state()),
++            state_machine_.needs_begin_main_frame(), state_machine_.has_pending_tree(),
++            state_machine_.begin_frame_source_paused());
++#endif
+   {
+     TRACE_EVENT0("cc", "Scheduler::DidLoseLayerTreeFrameSink");
+     state_machine_.DidLoseLayerTreeFrameSink();

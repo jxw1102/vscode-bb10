@@ -64,14 +64,62 @@ struct WebContents : std::enable_shared_from_this<WebContents> {
 }
 '''
 events = Path('.work/chromium-build/src/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc').read_text()
-state = events[events.index('        case NAVIGATOR_WINDOW_ACTIVE:'):events.index('        case NAVIGATOR_KEYBOARD_STATE:')]
+state = events[events.index('        case NAVIGATOR_WINDOW_INACTIVE:'):events.index('        case NAVIGATOR_KEYBOARD_STATE:')]
+keypad_start = events.index('void QnxScreenEventSource::SetKeypadSessionActive(')
+portrait_start = events.index('static void RestorePortraitWindow(')
+keypad = events[keypad_start:portrait_start]
+portrait = events[portrait_start:events.index('void QnxScreenEventSource::PollEvents()')]
 fixture += r'''
-enum { NAVIGATOR_WINDOW_ACTIVE, NAVIGATOR_WINDOW_STATE };
+enum { NAVIGATOR_WINDOW_ACTIVE, NAVIGATOR_WINDOW_INACTIVE, NAVIGATOR_WINDOW_STATE };
+enum { SCREEN_EVENT_MTOUCH_TOUCH, SCREEN_PROPERTY_ZORDER, SCREEN_PROPERTY_ROTATION };
+constexpr int NAVIGATOR_TOP_UP = 0;
+using screen_context_t = void*;
+struct QnxScreenWindow {
+  int rotation = 90;
+  void* screen_window() { return this; }
+};
+struct QnxScreenWindowManager {
+  QnxScreenWindow window;
+  QnxScreenWindow* GetFirstWindow() { return &window; }
+};
+int rotations = 0;
+int flushes = 0;
+int angles = 0;
+int screen_get_window_property_iv(void* window, int property, int* value) {
+  assert(property == SCREEN_PROPERTY_ROTATION);
+  *value = static_cast<QnxScreenWindow*>(window)->rotation;
+  return 0;
+}
+int screen_set_window_property_iv(void* window, int property, const int* value) {
+  assert(property == SCREEN_PROPERTY_ROTATION);
+  static_cast<QnxScreenWindow*>(window)->rotation = *value;
+  ++rotations;
+  return 0;
+}
+int screen_flush_context(screen_context_t, int) { return ++flushes; }
+int navigator_set_window_angle(int angle) {
+  assert(angle == NAVIGATOR_TOP_UP);
+  ++angles;
+  return 0;
+}
+''' + portrait + r'''
+int touch_sessions = 0;
+int session_releases = 0;
+int screen_create_session_type(void** session, void* context, int type) {
+  assert(context && type==SCREEN_EVENT_MTOUCH_TOUCH);
+  *session=&touch_sessions;
+  ++touch_sessions;
+  return 0;
+}
+int screen_set_session_property_iv(void*, int property, const int* value) {
+  assert(property==SCREEN_PROPERTY_ZORDER && *value==-1);
+  return 0;
+}
 enum State { NAVIGATOR_WINDOW_FULLSCREEN, NAVIGATOR_WINDOW_THUMBNAIL, NAVIGATOR_WINDOW_INVISIBLE };
 State navigator_event_get_window_state(State event) { return event; }
 const char* navigator_event_get_groupid(State) { return "code"; }
 void QnxKbdLogf(const char*, ...) {}
-void screen_destroy_session(void*) {}
+void screen_destroy_session(void* session) { if (session==&touch_sessions) ++session_releases; }
 void ApplyQnxCardVisibility(bool);
 auto GetQnxScreenVisibilityCallback() { return &ApplyQnxCardVisibility; }
 bool active = true;
@@ -79,9 +127,13 @@ auto GetQnxScreenActiveGroupCallback() { return +[](const char*,bool input){acti
 struct Input {
   struct {void Reset(){} } swipe_;
   std::vector<int> unnamed_keypad_ids_;
-  void *joystick_session_=nullptr;
+  void *joystick_session_=nullptr, *keypad_session_=nullptr, *ctx_=this;
+  QnxScreenWindowManager manager_;
+  QnxScreenWindowManager* window_manager_ = &manager_;
+  bool has_touch_keypad_=true;
+  void SetKeypadSessionActive(bool);
   struct {void Cancel(){} } pad_;
-  bool foreground_=true, pad_down_=false;
+  bool foreground_=true, pad_down_=false, joystick_down_=false;
   enum { EF_LEFT_MOUSE_BUTTON };
   void PadMouse(int,bool){}
   void dispatch(int code, State event){
@@ -90,7 +142,7 @@ struct Input {
     }
   }
 };
-'''
+''' + keypad.replace('QnxScreenEventSource::', 'Input::')
 checks = r'''
 int main() {
   using Page = api::WebContents;
@@ -120,9 +172,18 @@ int main() {
   ApplyQnxCardVisibility(true);
   assert(editor->updates==4 && editor->state==V::VISIBLE);
   Input input;
-  input.pad_down_=true;
+  unsetenv("BB10_PORTRAIT_ONLY");
+  RestorePortraitWindow(input.window_manager_, input.ctx_);
+  assert(input.manager_.window.rotation == 90 && rotations == 0 && angles == 0);
+  setenv("BB10_PORTRAIT_ONLY","1",1);
+  input.SetKeypadSessionActive(true);
+  assert(input.keypad_session_ && touch_sessions==1);
+  input.pad_down_=input.joystick_down_=true;
+  setenv("BB10_PAD_HOLD","1",1);
   input.dispatch(NAVIGATOR_WINDOW_STATE,NAVIGATOR_WINDOW_THUMBNAIL);
+  assert(!input.joystick_down_ && !getenv("BB10_PAD_HOLD"));
   assert(!input.foreground_ && !active && !input.pad_down_);
+  assert(!input.keypad_session_ && session_releases==1);
   assert(editor->updates==4 && editor->state==V::VISIBLE);
   input.dispatch(NAVIGATOR_WINDOW_STATE,NAVIGATOR_WINDOW_INVISIBLE);
   assert(!active && editor->state==V::HIDDEN);
@@ -130,6 +191,12 @@ int main() {
   assert(!active && editor->state==V::VISIBLE);
   input.dispatch(NAVIGATOR_WINDOW_ACTIVE,NAVIGATOR_WINDOW_INVISIBLE);
   assert(active && input.foreground_ && editor->updates==6);
+  assert(input.keypad_session_ && touch_sessions==2);
+  assert(input.manager_.window.rotation == 0 && rotations == 1 && flushes == 1 && angles == 1);
+  input.dispatch(NAVIGATOR_WINDOW_ACTIVE,NAVIGATOR_WINDOW_INVISIBLE);
+  assert(touch_sessions==2 && rotations==1 && angles==2);
+  input.dispatch(NAVIGATOR_WINDOW_INACTIVE,NAVIGATOR_WINDOW_INVISIBLE);
+  assert(!input.keypad_session_ && session_releases==2);
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
@@ -138,4 +205,4 @@ with tempfile.TemporaryDirectory() as tmp:
     binary = test.with_suffix('')
     subprocess.run(['c++','-std=c++17','-Wall','-Wextra','-Werror',test,'-o',binary],check=True)
     subprocess.run([binary],check=True)
-print('Passed BB10 visible thumbnail, input release, hide, restore, duplicate events, opt-out and window destruction')
+print('Passed BB10 visible thumbnail, portrait restoration, keypad session handoff, input release, hide, restore, duplicate events, opt-out and window destruction')

@@ -1,0 +1,25 @@
+--- a/components/viz/service/frame_sinks/compositor_frame_sink_support.cc
++++ b/components/viz/service/frame_sinks/compositor_frame_sink_support.cc
+@@ -944,7 +944,21 @@
+       // Pending frames are processed in OnSurfaceCommitted.
+       break;
+     case Surface::QueueFrameResult::ACCEPTED_ACTIVE:
+-      // Nothing to do here.
++#if BUILDFLAG(IS_QNX)
++      // Code allows one outstanding renderer submission. If Screen defers
++      // drawing, waiting for the draw callback here can block all subsequent
++      // menu updates. Acknowledge activation through the surface's one-shot
++      // path. Presentation and resource retirement still follow the draw.
++      if (!is_root_ && getenv("BB10_CODE_INPUT_HEALTH") &&
++          current_surface->HasUnackedActiveFrame()) {
++        static bool logged = false;
++        if (!logged) {
++          logged = true;
++          fprintf(stderr, "QNX:activation ack\n");
++        }
++        current_surface->SendAckToClient();
++      }
++#endif
+       break;
+   }
+ 

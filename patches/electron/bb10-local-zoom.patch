@@ -1,0 +1,23 @@
+--- a/shell/renderer/api/electron_api_web_frame.cc
++++ b/shell/renderer/api/electron_api_web_frame.cc
+@@ -446,12 +446,20 @@
+     if (!MaybeGetRenderFrame(isolate, "getZoomLevel", &render_frame))
+       return result;
+ 
++#if BUILDFLAG(IS_QNX)
++    // The BB10 control strip needs the zoom of the displayed frame. A
++    // synchronous browser round trip here can block input during layout.
++    auto* frame = render_frame->GetWebFrame();
++    auto* view = frame ? frame->View() : nullptr;
++    return view ? view->ZoomLevel() : result;
++#else
+     mojo::AssociatedRemote<mojom::ElectronWebContentsUtility>
+         web_contents_utility_remote;
+     render_frame->GetRemoteAssociatedInterfaces()->GetInterface(
+         &web_contents_utility_remote);
+     web_contents_utility_remote->DoGetZoomLevel(&result);
+     return result;
++#endif
+   }
+ 
+   void SetZoomFactor(gin_helper::ErrorThrower thrower, double factor) {

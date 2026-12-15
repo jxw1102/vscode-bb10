@@ -1,0 +1,140 @@
+--- a/cc/scheduler/scheduler.h
++++ b/cc/scheduler/scheduler.h
+@@ -13,6 +13,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
++#include "build/build_config.h"
+ #include "cc/cc_export.h"
+ #include "cc/metrics/event_metrics.h"
+ #include "cc/scheduler/begin_frame_tracker.h"
+@@ -327,6 +328,9 @@
+   // NOTE: Scheduler weak ptrs are not necessary if CancelableOnceCallback is
+   // used.
+   base::DeadlineTimer begin_impl_frame_deadline_timer_;
++#if BUILDFLAG(IS_QNX)
++  base::OneShotTimer pending_commit_timer_;
++#endif
+ 
+   // This is used for queueing begin frames while scheduler is waiting for
+   // previous frame's deadline, or if it's inside ProcessScheduledActions().
+--- a/cc/scheduler/scheduler.cc
++++ b/cc/scheduler/scheduler.cc
+@@ -209,6 +209,28 @@
+     next_commit_origin_frame_args_ = last_dispatched_begin_main_frame_args_;
+   }
+   ProcessScheduledActions();
++#if BUILDFLAG(IS_QNX)
++  // BB10 can stop delivering BeginFrames during a navigator transition.
++  // If the previous tree still prevents a ready commit, drain the stale
++  // draw through Chromium's normal paused-source path. Paint worklets and
++  // commit completion remain owned by the scheduler.
++  if (!stopped_ && state_machine_.has_pending_tree() &&
++      state_machine_.begin_main_frame_state() ==
++          SchedulerStateMachine::BeginMainFrameState::READY_TO_COMMIT) {
++    pending_commit_timer_.Start(FROM_HERE, base::Milliseconds(300),
++                              base::BindOnce([](Scheduler* self) {
++      if (self->stopped_ || !self->state_machine_.has_pending_tree() ||
++          self->state_machine_.begin_frame_source_paused() ||
++          self->state_machine_.begin_main_frame_state() !=
++              SchedulerStateMachine::BeginMainFrameState::READY_TO_COMMIT)
++        return;
++      fprintf(stderr, "QNX:drain pending draw before commit\n");
++      self->OnBeginFrameSourcePausedChanged(true);
++      self->OnBeginFrameSourcePausedChanged(false);
++      self->SetNeedsRedraw();
++    }, base::Unretained(this)));
++  }
++#endif
+ }
+ 
+ void Scheduler::BeginMainFrameAborted(CommitEarlyOutReason reason) {
+@@ -900,6 +922,9 @@
+         state_machine_.WillCommit(/*commit_had_no_updates=*/false);
+         compositor_timing_history_->WillCommit();
+         compositor_frame_reporting_controller_->WillCommit();
++#if BUILDFLAG(IS_QNX)
++        pending_commit_timer_.Stop();
++#endif
+         client_->ScheduledActionCommit();
+         compositor_timing_history_->DidCommit();
+         compositor_frame_reporting_controller_->DidCommit();
+--- a/cc/raster/categorized_worker_pool.cc
++++ b/cc/raster/categorized_worker_pool.cc
+@@ -25,6 +25,11 @@
+ #include "base/threading/thread_restrictions.h"
+ #include "base/trace_event/typed_macros.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_QNX)
++#include <stdlib.h>
++#include <sys/neutrino.h>
++#include <unistd.h>
++#endif
+ #include "cc/base/math_util.h"
+ #include "cc/base/switches.h"
+ #include "cc/raster/task_category.h"
+@@ -72,7 +77,21 @@
+         has_ready_to_run_tasks_cv_(has_ready_to_run_tasks_cv) {}
+ 
+   // base::SimpleThread:
+-  void BeforeRun() override { pool_->ThreadWillRun(tid()); }
++  void BeforeRun() override {
++#if BUILDFLAG(IS_QNX)
++    if (getenv("BB10_CODE_RUNTIME")) {
++      const long cores = sysconf(_SC_NPROCESSORS_ONLN);
++      if (cores >= 2 && cores <= 32) {
++        const uintptr_t mask = (uintptr_t{1} << (cores - 1)) - 1;
++        const int status =
++            ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(mask));
++        fprintf(stderr, "QNX:raster mask=%x status=%d\n",
++                static_cast<unsigned>(mask), status);
++      }
++    }
++#endif
++    pool_->ThreadWillRun(tid());
++  }
+ 
+   void Run() override { pool_->Run(categories_, has_ready_to_run_tasks_cv_); }
+ 
+@@ -319,7 +338,11 @@
+       }
+ 
+       // Wait for more tasks.
++#if BUILDFLAG(IS_QNX)
++      has_ready_to_run_tasks_cv->TimedWait(base::Milliseconds(100));
++#else
+       has_ready_to_run_tasks_cv->Wait();
++#endif
+       continue;
+     }
+   }
+@@ -688,8 +711,17 @@
+     CHECK_GT(num_raster_threads, 0);
+   }
+ 
++  bool use_job = base::FeatureList::IsEnabled(kUseCompositorJob);
++#if BUILDFLAG(IS_QNX)
++  // Avoid starvation behind unrelated ThreadPool jobs. The dedicated
++  // implementation starts an additional background raster worker.
++  if (getenv("BB10_CODE_RUNTIME")) {
++    use_job = false;
++    num_raster_threads = 1;
++  }
++#endif
+   scoped_refptr<CategorizedWorkerPool> categorized_worker_pool =
+-      base::FeatureList::IsEnabled(kUseCompositorJob)
++      use_job
+           ? scoped_refptr<CategorizedWorkerPool>(new CategorizedWorkerPoolJob())
+           : scoped_refptr<CategorizedWorkerPool>(
+                 new CategorizedWorkerPoolImpl(delegate));
+--- a/cc/trees/layer_tree_host.cc
++++ b/cc/trees/layer_tree_host.cc
+@@ -459,7 +459,7 @@
+           task_runner_provider_->ImplThreadTaskRunner()->PostTask(
+               FROM_HERE, base::BindOnce([] {}));
+         if (attempts == 10)
+-          LOG(WARNING) << "BB10 compositor commit pending for 1s";
++          fprintf(stderr, "QNX:compositor commit pending for 1s\n");
+       }
+     }
+ #else

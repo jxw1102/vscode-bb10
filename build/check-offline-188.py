@@ -50,6 +50,16 @@ with tempfile.TemporaryDirectory(dir='/tmp',prefix='bb-local-') as name:
     for d in (folder, test, root/'home'):
         d.mkdir(parents=True)
     switches = extract_app(sys.argv[1] if len(sys.argv)>1 else 'out/Code.bar', app)
+    if os.getenv('BB10_TEST_PREVIEW_RETRY'):
+        from bb10_preview import PRE, adapt_preview, replace_script
+        adapt_preview(app)
+        def drop_events(html):
+            assert html.count("controller.postMessage({ channel: 'version' });") == 2
+            start = html.index('const postVersionMessage =')
+            html = html[:start] + html[start:].replace("controller.postMessage({ channel: 'version' });", '/* drop first version request */', 1)
+            return html.replace("newFrame.addEventListener('load', finishPlaceholder);", '').replace(
+                "assertIsDefined(newFrame.contentWindow).addEventListener('DOMContentLoaded', finishPlaceholder, {once:true});", '')
+        replace_script(app / PRE, drop_events)
     # Check rendered preview content independently of the extension command.
     package = json.loads((app/'package.json').read_text())
     package['main'] = './preview.cjs'

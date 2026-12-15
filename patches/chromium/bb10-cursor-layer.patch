@@ -51,12 +51,12 @@
 +  const bool enabled = foreground_ && PadMouseEnabled();
 +  if (enabled != mouse_enabled_) {
 +    mouse_enabled_ = enabled;
++    pad_.Cancel();
 +    if (enabled) {
 +      PositionCursor();
 +    } else {
 +      cursor_.Hide();
 +      pending_hover_ = false;
-+      pad_.Cancel();
 +      if (pad_down_) {
 +        pad_down_ = false;
 +        PadMouse(EF_LEFT_MOUSE_BUTTON, false);
@@ -134,7 +134,7 @@
    const gfx::Point point(pad_.x(), pad_.y());
    const EventType type = button ? (down ? ET_MOUSE_PRESSED : ET_MOUSE_RELEASED)
                                 : (pad_down_ ? ET_MOUSE_DRAGGED : ET_MOUSE_MOVED);
-@@ -447,25 +518,30 @@
+@@ -447,25 +518,52 @@
        return false;
      // The unnamed Passport surface starts beyond the 1440px LCD.
      if (type == SCREEN_EVENT_MTOUCH_TOUCH && located && pos[1] >= 1456)
@@ -147,7 +147,10 @@
 -      unnamed_keypad_id_ = -1;
 +      unnamed_keypad_ids_.erase(id);
    }
-   if (!foreground_ || !PadMouseEnabled() || (!located && type != SCREEN_EVENT_MTOUCH_RELEASE)) {
+-  if (!foreground_ || !PadMouseEnabled() || (!located && type != SCREEN_EVENT_MTOUCH_RELEASE)) {
++  const bool mouse = PadMouseEnabled();
++  if (!foreground_ || (!mouse && !getenv("BB10_CODE_TOUCH_SCROLL")) ||
++      (!located && type != SCREEN_EVENT_MTOUCH_RELEASE)) {
      pad_.Cancel();
      return true;
    }
@@ -158,30 +161,52 @@
 +    pad_.Begin(id, pos[0], pos[1], GestureTime(ev));
    } else if (type == SCREEN_EVENT_MTOUCH_MOVE) {
 -    if (pad_.Move(id, pos[0], pos[1]) == Action::kMotion)
-+    const Action action = pad_.Move(id, pos[0], pos[1]);
++    const Action action = pad_.Move(id, pos[0], pos[1], mouse ? -1 : GestureTime(ev));
++    if (action == Action::kCaret) {
++      FlushWheel();
++      const int dx = pad_.caret_dx(), dy = pad_.caret_dy();
++      const auto code = dx < 0 ? DomCode::ARROW_LEFT : dx > 0 ? DomCode::ARROW_RIGHT :
++                        dy < 0 ? DomCode::ARROW_UP : DomCode::ARROW_DOWN;
++      KeyboardCode key_code;
++      DomKey key;
++      if (!DomCodeToNonPrintableDomKey(code, &key, &key_code))
++        return true;
++      auto target = window_manager_->SetDispatchTarget(nullptr);
++      for (int n = std::abs(dx) + std::abs(dy); n > 0; --n) {
++        for (auto edge : {ET_KEY_PRESSED, ET_KEY_RELEASED}) {
++          KeyEvent event(edge, key_code, code, 0, key, base::TimeTicks::Now());
++          DispatchEvent(&event);
++        }
++      }
++      return true;
++    }
 +    if (action == Action::kMotion) {
 +      FlushWheel();
        PadMouse(0, false);
 +    } else if (action == Action::kScroll) {
 +      base::MarkQnxProcessPumpActive();
-+      QueueWheel({nullptr, pad_.x(), pad_.y(), pad_.wheel_x(), pad_.wheel_y(), true});
++      QueueWheel({nullptr, mouse ? pad_.x() : pad_.target_x(),
++                  mouse ? pad_.y() : pad_.target_y(),
++                  pad_.wheel_x(), pad_.wheel_y(), true});
 +    }
    } else {
 -    Action action = pad_.End(id, now);
-+    Action action = pad_.End(id, GestureTime(ev));
++    Action action = pad_.End(id, GestureTime(ev), !mouse);
      if (action == Action::kTap || action == Action::kContext) {
        int button = action == Action::kTap ? EF_LEFT_MOUSE_BUTTON : EF_RIGHT_MOUSE_BUTTON;
        PadMouse(0, false);
-@@ -525,7 +601,7 @@
+@@ -525,7 +623,9 @@
    const auto now = base::TimeTicks::Now();
    if (getenv("BB10_CODE_TOUCH_SCROLL")) {
      using Result = QnxScreenSwipe::Result;
 -    const auto ms = now.since_origin().InMilliseconds();
 +    const auto ms = GestureTime(ev);
++    if (et == ET_TOUCH_PRESSED)
++      pad_.TouchTarget(x, y);
      Result result = Result::kTouch;
      if (et == ET_TOUCH_PRESSED)
        swipe_.Begin(tid, x, y, ms);
-@@ -538,15 +614,15 @@
+@@ -538,15 +638,16 @@
      if (result == Result::kStartWheel || result == Result::kWheel) {
        const gfx::Point point(swipe_.x(), swipe_.y());
        if (result == Result::kStartWheel) {
@@ -192,7 +217,8 @@
 -      MouseWheelEvent wheel(gfx::Vector2d(0, swipe_.delta()), point, point,
 -                            now, EF_PRECISION_SCROLLING_DELTA, 0);
 -      DispatchEvent(&wheel);
-+      QueueWheel({window, swipe_.x(), swipe_.y(), 0, swipe_.delta(), false});
++      QueueWheel({window, swipe_.x(), swipe_.y(), swipe_.delta_x(),
++                  swipe_.delta_y(), false});
        return;
      }
    }

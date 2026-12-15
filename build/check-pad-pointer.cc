@@ -65,17 +65,80 @@ int main() {
   assert(swipe.End(1) == R::kTouch);
   swipe.Begin(1, 150, 490, 200);
   assert(swipe.Move(1, 151, 470, 240) == R::kStartWheel);
-  assert(swipe.delta() == -20 && swipe.y() == 490);
+  assert(swipe.delta_y() == -20 && swipe.y() == 490);
   assert(swipe.Move(1, 151, 434, 280) == R::kWheel);
-  assert(swipe.delta() == -36);
+  assert(swipe.delta_y() == -36);
   assert(swipe.End(1) == R::kConsumed);
   swipe.Begin(0, 100, 140, 400);
   assert(swipe.Move(0, 100, 200, 520) == R::kStartWheel);
-  assert(swipe.delta() == 60);
+  assert(swipe.delta_y() == 60);
   assert(swipe.End(0) == R::kConsumed);
   swipe.Begin(1, 150, 490, 700);
   assert(swipe.Move(1, 150, 350, 1400) == R::kTouch);
   swipe.Begin(1, 150, 490, 1600);
-  assert(swipe.Move(1, 180, 480, 1700) == R::kTouch);
-  assert(swipe.End(1) == R::kTouch);
+  assert(swipe.Move(1, 180, 480, 1700) == R::kStartWheel);
+  assert(swipe.delta_x() == 30 && swipe.delta_y() == 0);
+  assert(swipe.Move(1, 180, 420, 1710) == R::kConsumed);
+  assert(swipe.Move(1, 165, 400, 1720) == R::kWheel);
+  assert(swipe.delta_x() == -15 && swipe.delta_y() == 0);
+  assert(swipe.End(1) == R::kConsumed);
+  p.Begin(4, 450, 1600, 4000);
+  assert(p.Move(4, 468, 1603, 4010) == A::kNone);
+  p.Key(4020);
+  assert(p.Move(4, 500, 1600, 4200) == A::kNone);
+  p.Begin(5, 450, 1600, 4200);
+  assert(p.Move(5, 500, 1600, 4200) == A::kNone);
+  p.Begin(6, 450, 1600, 4400);
+  assert(p.Move(6, 500, 1600, 4450) == A::kScroll);
+  assert(p.wheel_x() == 50 && !p.wheel_y());
+  assert(p.End(6, 4500, true) == A::kNone);
+
+  auto tap = [&](int t) {
+    p.Begin(1, 200, 1650, t);
+    assert(p.End(1, t + 60, true) == A::kNone);
+  };
+  tap(5000);
+  tap(5200);
+  p.Begin(2, 200, 1650, 5450);
+  assert(p.Move(2, 222, 1651, 5500) == A::kNone);
+  assert(p.Move(2, 278, 1651, 5550) == A::kCaret && p.caret_dx() == 2);
+  assert(p.Move(2, 235, 1651, 5600) == A::kCaret && p.caret_dx() == -1);
+  assert(p.Move(2, 234, 1617, 5650) == A::kCaret && p.caret_dy() == -1);
+  assert(p.End(2, 5700, true) == A::kNone);
+  p.Begin(3, 200, 1650, 7800);
+  assert(p.Move(3, 200, 1684, 7900) == A::kCaret && p.caret_dy() == 1);
+  assert(p.End(3, 7950, true) == A::kNone);
+  p.Begin(4, 200, 1650, 10450);
+  assert(p.Move(4, 200, 1690, 10500) == A::kScroll);
+  p.End(4, 10510, true);
+  tap(11000);
+  tap(11150);
+  p.Key(11250);
+  p.Begin(2, 200, 1650, 11700);
+  assert(p.Move(2, 250, 1650, 11750) == A::kScroll);
+  p.End(2, 11800, true);
+  tap(12000);
+  tap(12500);
+  p.Begin(1, 200, 1650, 12600);
+  assert(p.Move(1, 240, 1650, 12630) == A::kScroll);
+  p.End(1, 12640, true);
+  // A tap on the screen, a mode change or a second contact cancels caret mode.
+  for (int reason = 0; reason < 3; ++reason) {
+    const int time = 13000 + reason * 1000;
+    tap(time);
+    tap(time + 160);
+    if (reason == 0) {
+      p.TouchTarget(230, 350);
+    } else if (reason == 1) {
+      p.Cancel();
+    } else {
+      p.Begin(1, 200, 1650, time + 300);
+      p.Begin(2, 300, 1650, time + 330);
+      p.End(2, time + 360, true);
+      p.End(1, time + 390, true);
+    }
+    p.Begin(1, 200, 1650, time + 400);
+    assert(p.Move(1, 245, 1650, time + 450) == A::kScroll);
+    p.End(1, time + 500, true);
+  }
 }

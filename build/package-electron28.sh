@@ -96,6 +96,13 @@ package_app() {
     local stage="$scratch/${filename%.bar}"
     stage_runtime "$stage" "$@"
     if [[ "$filename" == Code.bar ]]; then
+        for size in 720 1440; do
+            sips -z "$size" "$size" packaging/Code-splash.png --out "$stage/splash-${size}x${size}.png" >/dev/null
+        done
+        python3 build/bb10_remote_ssh.py "$stage/runtime/resources/app"
+        cp -R ports/code-oss-1.88.1/ssh-agents "$stage/runtime/resources/app/extensions/cyberberry.ssh-agents"
+        python3 build/bb10_preview.py "$stage/runtime/resources/app"
+        python3 build/bb10_performance.py "$stage/runtime/resources/app"
         python3 build/bb10_window.py "$stage/runtime/resources/app"
         python3 build/bb10_help.py "$stage/runtime/resources/app" "$build_id"
     fi
@@ -130,7 +137,7 @@ build/build-process-list.sh "$scratch/bb10-process-list"
 "$cross_bin-gcc" -std=c11 -D_QNX_SOURCE \
     -Wall -Wextra -Werror -O2 packaging/bb10-node.c -o "$scratch/node"
 sips -z 86 86 packaging/Code.png --out "$scratch/code-icon.png" >/dev/null
-package_app Code.bar "$code_id" 'Code' 1.88.1 55 'CyberBerry' \
+package_app Code.bar "$code_id" 'Code' 1.88.1 78 'CyberBerry' \
     "$(cat packaging/Code-description.txt)" \
     --uri-scheme code-oss --uri-target "$code_id.uri" \
     --app "$code_app" --icon "$scratch/code-icon.png" --tools out/git-bb10-http2 \

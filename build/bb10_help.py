@@ -20,6 +20,9 @@ def adapt_help(app: Path, build_id: int):
     root = Path(__file__).resolve().parents[1]
     author = (root / 'ports/code-oss-1.88.1/about.js').read_text()
     changes = [
+        # The BB10 native message box dismisses modal warnings immediately.
+        ('"window.dialogStyle":{type:"string",enum:["native","custom"],default:"native"',
+         '"window.dialogStyle":{type:"string",enum:["native","custom"],default:"custom"'),
         ('navigator.userAgent),n=s(!0),r=s(!1),{button:f}=await this.doShow(',
          '(()=>{const versions=Y("vs/base/parts/sandbox/electron-sandbox/globals").process.versions;'
          'return "Chromium "+versions.chrome+"\\nElectron: "+versions.electron+'

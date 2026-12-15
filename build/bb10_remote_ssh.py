@@ -11,11 +11,15 @@ ID = 'jeanp413.open-remote-ssh'
 COMMIT = 'e170252f762678dec6ca2cc69aba1570769a5d39'
 
 
-def adapted_file(name: str, data: bytes) -> bytes:
+AGENT_FILES = ('agent-host.cjs', 'agent-channel.cjs')
+
+def adapted_file(name: str, data: bytes, agents=True) -> bytes:
     # BB10 has one Navigator app card. Preserve command IDs for callers but
     # show only one connection action and always reuse the active workbench.
     if name == 'extension/package.json':
         manifest = json.loads(data)
+        if agents:
+            assert manifest.pop("api") == "none"
         menus = manifest['contributes']['menus']
         add = 'openremotessh.explorer.add'
         for command in manifest['contributes']['commands']:
@@ -52,6 +56,15 @@ def adapted_file(name: str, data: bytes) -> bytes:
             if data.count(old) != 1:
                 raise ValueError('Unexpected SSH window command')
             data = data.replace(old, new)
+        if agents:
+            for old, new in [
+                (b'async()=>{const e=await b.default.loadFromFS();try{return await this.connect(s,e)}',
+                 b'async()=>{const cfg=await b.default.loadFromFS();try{const resolved=await this.connect(s,cfg);this.agentAuthority=e;return resolved}'),
+                (b'openremotessh.showLog",()=>n.show()))},t.deactivate',
+                 b'openremotessh.showLog",()=>n.show()));return require("./agent-channel.cjs")(a,i)},t.deactivate')]:
+                if data.count(old) != 1:
+                    raise ValueError('Unexpected SSH resolver activation')
+                data = data.replace(old,new)
         start = data.index(b't.addNewHost=async function()')
         end = data.index(b';const c=o(r(1398))', start)
         data = (data[:start] +
@@ -83,8 +96,11 @@ def stage_remote_ssh(app: Path):
                 raise ValueError(member)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(adapted_file(member, vsix.read(member)))
+        for name in AGENT_FILES:
+            (dest/'lib'/name).write_bytes((TARGET_HELPER.parent/name).read_bytes())
         (dest / "lib/ssh-target.cjs").write_bytes(TARGET_HELPER.read_bytes())
 
 
 if __name__ == '__main__':
-    stage_remote_ssh(Path('out/code-oss-1.88.1-bb10-app'))
+    import sys
+    stage_remote_ssh(Path(sys.argv[1] if len(sys.argv)>1 else 'out/code-oss-1.88.1-bb10-app'))

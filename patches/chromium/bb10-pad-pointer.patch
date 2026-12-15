@@ -297,7 +297,7 @@
        screen_ctx_ = nullptr;
 --- /dev/null
 +++ b/ui/ozone/platform/qnx_screen/qnx_pad_pointer.h
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,264 @@
 +#ifndef UI_OZONE_PLATFORM_QNX_SCREEN_QNX_PAD_POINTER_H_
 +#define UI_OZONE_PLATFORM_QNX_SCREEN_QNX_PAD_POINTER_H_
 +
@@ -310,22 +310,42 @@
 +// Relative motion is measured in render pixels, independently of LCD touches.
 +class QnxPadPointer {
 + public:
-+  enum class Action { kNone, kMotion, kTap, kContext, kScroll };
++  enum class Action { kNone, kMotion, kTap, kContext, kScroll, kCaret };
 +  void Configure(int width, int height) {
 +    max_x_ = width - 1;
 +    max_y_ = height - 1;
-+    x2_ = (width / 2) * 2;
++    target_x_ = width / 2;
++    target_y_ = height / 2;
++    x2_ = target_x_ * 2;
 +    y2_ = (height / 2) * 2;
 +  }
 +  int x() const { return x2_ / 2; }
 +  int y() const { return y2_ / 2; }
 +  int wheel_x() const { return wheel_x_; }
 +  int wheel_y() const { return wheel_y_; }
++  // Keep the last content touch as the scroll target across mode switches.
++  void TouchTarget(int x, int y) {
++    Cancel();
++    if (x >= 0 && x <= max_x_ && y >= 0 && y < max_y_ - 64) {
++      target_x_ = x;
++      target_y_ = y;
++    }
++  }
++  int target_x() const { return target_x_; }
++  int target_y() const { return target_y_; }
++  int caret_dx() const { return caret_dx_; }
++  int caret_dy() const { return caret_dy_; }
 +  void Cancel() {
++    tap_until_ = caret_until_ = 0;
++    ResetContacts();
++  }
++ private:
++  void ResetContacts() {
 +    fingers_[0].id = fingers_[1].id = -1;
 +    paired_ = moving_ = scrolling_ = ending_ = false;
 +    wheel_x_ = wheel_y_ = 0;
 +  }
++ public:
 +  void Key(int64_t now) {
 +    Cancel();
 +    quiet_until_ = now + 350;
@@ -338,17 +358,18 @@
 +      return;
 +    }
 +    if (fingers_[0].id < 0) {
-+      Cancel();
++      ResetContacts();
 +      fingers_[0] = {id, x, y};
 +      started_ = now;
 +      return;
 +    }
++    tap_until_ = caret_until_ = 0;
 +    paired_ = true;
 +    fingers_[1] = {id, x, y};
 +    sum_x_ = fingers_[0].x + x;
 +    sum_y_ = fingers_[0].y + y;
 +  }
-+  Action Move(int id, int x, int y) {
++  Action Move(int id, int x, int y, int64_t keyboard_ms = -1) {
 +    Finger* finger = Find(id);
 +    if (!finger || ending_)
 +      return Action::kNone;
@@ -374,6 +395,36 @@
 +      wheel_y_ = horizontal_ ? 0 : dy;
 +      return wheel_x_ || wheel_y_ ? Action::kScroll : Action::kNone;
 +    }
++    if (keyboard_ms >= 0) {
++      if (keyboard_ms < caret_until_) {
++        // Keep sub-step travel and allow a turn without lifting the finger.
++        if (std::abs(dx) < 36 && std::abs(dy) < 32)
++          return Action::kNone;
++        const bool horizontal = std::abs(dx) * 32 >= std::abs(dy) * 36;
++        caret_dx_ = horizontal ? std::clamp(dx / 36, -8, 8) : 0;
++        caret_dy_ = horizontal ? 0 : std::clamp(dy / 32, -8, 8);
++        finger->x = x - (horizontal ? dx % 36 : 0);
++        finger->y = y - (horizontal ? 0 : dy % 32);
++        moving_ = true;
++        caret_until_ = keyboard_ms + kCaretTimeout;
++        return Action::kCaret;
++      }
++      if (moving_)
++        return Action::kNone;
++
++      // Allow for contact drift while pressing physical keys.
++      if (!scrolling_) {
++        if (std::max(std::abs(dx), std::abs(dy)) < 22)
++          return Action::kNone;
++        horizontal_ = std::abs(dx) > std::abs(dy);
++        scrolling_ = true;
++      }
++      finger->x = x;
++      finger->y = y;
++      wheel_x_ = horizontal_ ? dx : 0;
++      wheel_y_ = horizontal_ ? 0 : dy;
++      return wheel_x_ || wheel_y_ ? Action::kScroll : Action::kNone;
++    }
 +    if (!moving_) {
 +      const int distance = std::abs(dx) + std::abs(dy);
 +      if (distance < 22)
@@ -387,7 +438,7 @@
 +    moving_ = true;
 +    return Relative(dx, dy * 2);
 +  }
-+  Action End(int id, int64_t now) {
++  Action End(int id, int64_t now, bool keyboard = false) {
 +    Finger* finger = Find(id);
 +    if (!finger)
 +      return Action::kNone;
@@ -398,6 +449,24 @@
 +      return Action::kNone;
 +    }
 +    const bool tap = !moving_ && !scrolling_ && now - started_ < 600;
++    if (keyboard) {
++      if (tap && !paired_ && now - started_ <= 220) {
++        if (started_ < tap_until_ &&
++            std::abs(finger->x - tap_x_) <= 150 &&
++            std::abs(finger->y - tap_y_) <= 110) {
++          caret_until_ = now + kCaretTimeout;
++          tap_until_ = 0;
++        } else {
++          tap_until_ = now + 350;
++          tap_x_ = finger->x;
++          tap_y_ = finger->y;
++        }
++      } else {
++        tap_until_ = 0;
++      }
++      ResetContacts();
++      return Action::kNone;
++    }
 +    Action action = paired_ ? Action::kContext : Action::kTap;
 +    Cancel();
 +    return tap ? action : Action::kNone;
@@ -413,6 +482,10 @@
 +  }
 +
 + private:
++  static constexpr int64_t kCaretTimeout = 2500;
++  int64_t tap_until_ = 0, caret_until_ = 0;
++  int tap_x_ = 0, tap_y_ = 0, caret_dx_ = 0, caret_dy_ = 0;
++  int target_x_ = 360, target_y_ = 360;
 +  int max_x_ = 719, max_y_ = 719, x2_ = 720, y2_ = 720;
 +  struct Finger { int id = -1, x = 0, y = 0; };
 +  Finger fingers_[2];
@@ -428,14 +501,15 @@
 +  bool ending_ = false, horizontal_ = false;
 +};
 +
-+// A short tap stays on the normal Chromium touch path. Once vertical
++// A short tap stays on the normal Chromium touch path. Once finger
 +// travel crosses the slop, cancel the pending tap before the first wheel.
 +class QnxScreenSwipe {
 + public:
 +  enum class Result { kTouch, kStartWheel, kWheel, kConsumed };
 +  int x() const { return x_; }
 +  int y() const { return y_; }
-+  int delta() const { return delta_; }
++  int delta_x() const { return horizontal_ ? delta_ : 0; }
++  int delta_y() const { return horizontal_ ? 0 : delta_; }
 +  void Reset() { id_ = -1; scrolling_ = false; }
 +  void Begin(int id, int x, int y, int64_t now) {
 +    if (id_ >= 0 && id != id_) {
@@ -445,7 +519,7 @@
 +    }
 +    id_ = id;
 +    x_ = x;
-+    y_ = last_ = y;
++    y_ = y;
 +    started_ = now;
 +    scrolling_ = false;
 +  }
@@ -453,18 +527,21 @@
 +    if (id_ < 0 || id != id_)
 +      return Result::kTouch;
 +    bool first = !scrolling_;
-+    delta_ = y - last_;
 +    if (first) {
-+      if (now - started_ > 500 || (std::abs(x - x_) >= 8 &&
-+          std::abs(x - x_) > std::abs(delta_))) {
++      if (now - started_ > 500) {
 +        Reset();
 +        return Result::kTouch;
 +      }
-+      if (std::abs(delta_) < 8)
++      const int dx = std::abs(x - x_), dy = std::abs(y - y_);
++      if (std::max(dx, dy) < 8)
 +        return Result::kTouch;
++      horizontal_ = dx > dy;
++      last_ = horizontal_ ? x_ : y_;
 +      scrolling_ = true;
 +    }
-+    last_ = y;
++    const int position = horizontal_ ? x : y;
++    delta_ = position - last_;
++    last_ = position;
 +    if (!delta_)
 +      return Result::kConsumed;
 +    return first ? Result::kStartWheel : Result::kWheel;
@@ -480,7 +557,7 @@
 + private:
 +  int id_ = -1, x_ = 0, y_ = 0, last_ = 0, delta_ = 0;
 +  int64_t started_ = 0;
-+  bool scrolling_ = false;
++  bool scrolling_ = false, horizontal_ = false;
 +};
 +
 +}  // namespace ui
@@ -544,20 +621,24 @@
        } else if (st == NAVIGATOR_KEYBOARD_CLOSED) {
          visible_ = false;
          keyboard_height_px_ = 0;
-@@ -250,6 +250,8 @@
+@@ -250,6 +250,10 @@
                        : rh / 2;
    const int kb_h = (keyboard_height_px_ > 0) ? keyboard_height_px_ : rh / 3;
    const gfx::Rect keyboard_rect(0, top, rw, kb_h);
 +  if (keyboard_height_px_ > 0)
 +    NotifyQnxKeyboardHeight(keyboard_height_px_);
  
-   if (input_method_)
+-  if (input_method_)
++  // Code reserves keyboard space in the workbench layout. Also setting
++  // Aura bounds shrinks the visual viewport and pans the entire editor.
++  if (input_method_ && !getenv("BB10_CODE_RUNTIME"))
      input_method_->SetVirtualKeyboardBounds(keyboard_rect);
-@@ -259,6 +261,7 @@
+@@ -259,6 +263,7 @@
  }
  
  void QnxVirtualKeyboardController::NotifyHidden() {
 +  NotifyQnxKeyboardHeight(0);
-   if (input_method_)
+-  if (input_method_)
++  if (input_method_ && !getenv("BB10_CODE_RUNTIME"))
      input_method_->SetVirtualKeyboardBounds(gfx::Rect());
  

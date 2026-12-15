@@ -14,7 +14,15 @@ def extract_app(bar_path, app):
         assert json.loads(bar.read(prefix+'package.json'))['version']=='1.88.1'
         launcher = bar.read('native/launcher')
         switches = ['--force-disable-user-env','--no-sandbox','--in-process-gpu']
+        canvas = '--disable-features=CanvasFreeMemoryWhenHidden'
+        if canvas.encode()+b'\0' in launcher:
+            switches.append(canvas)
         assert b'--disable-threaded-compositing' not in launcher
+        for extra in ['--enable-features=NonBlockingCommit', '--num-raster-threads=2',
+                      '--disable-gpu', '--disable-gpu-compositing',
+                      '--disable-accelerated-2d-canvas']:
+            if extra.encode()+b'\0' in launcher:
+                switches.append(extra)
         for switch in switches:
             assert switch.encode()+b'\0' in launcher, switch
         native = []

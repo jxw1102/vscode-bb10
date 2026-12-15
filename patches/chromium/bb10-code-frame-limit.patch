@@ -1,0 +1,17 @@
+--- a/cc/scheduler/scheduler_state_machine.cc
++++ b/cc/scheduler/scheduler_state_machine.cc
+@@ -1441,7 +1441,13 @@
+ #if BUILDFLAG(IS_QNX)
+   // The BB10 timer can issue BeginFrames faster than Screen acknowledges
+   // submissions. Keep the queue bounded even with an uncapped timer.
+-  return pending_submit_frames_ >= kMaxPendingSubmitFrames;
++  // Code's CPU raster path can fill all three QNX submission slots and
++  // stop receiving acknowledgements. Use Chromium's single pending swap
++  // contract here, leaving the other BB10 clients on their existing limit.
++  static const int max_pending = getenv("BB10_CODE_INPUT_HEALTH")
++                                     ? 1
++                                     : kMaxPendingSubmitFrames;
++  return pending_submit_frames_ >= max_pending;
+ #else
+   return pending_submit_frames_ >= kMaxPendingSubmitFrames &&
+          !settings_.disable_frame_rate_limit;

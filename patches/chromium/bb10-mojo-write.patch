@@ -1,0 +1,53 @@
+--- a/mojo/core/channel_posix.cc
++++ b/mojo/core/channel_posix.cc
+@@ -242,9 +242,20 @@
+     return;
+   if (io_task_runner_->RunsTasksInCurrentSequence()) {
+     pending_write_ = true;
++#if BUILDFLAG(IS_QNX)
++    // A missed one-shot writable notification leaves every subsequent
++    // message queued, including GPU fences. Retry only while backpressured.
++    // The socket is nonblocking and pending_write_ coalesces retries.
++    io_task_runner_->PostDelayedTask(
++        FROM_HERE,
++        base::BindOnce(&ChannelPosix::OnFileCanWriteWithoutBlocking, this,
++                       socket_.get()),
++        base::Milliseconds(8));
++#else
+     base::CurrentIOThread::Get()->WatchFileDescriptor(
+         socket_.get(), false /* persistent */,
+         base::MessagePumpForIO::WATCH_WRITE, write_watcher_.get(), this);
++#endif
+   } else {
+     io_task_runner_->PostTask(
+         FROM_HERE, base::BindOnce(&ChannelPosix::WaitForWriteOnIOThread, this));
+@@ -334,6 +345,12 @@
+   {
+     base::AutoLock lock(write_lock_);
+     pending_write_ = false;
++#if BUILDFLAG(IS_QNX)
++    // A delayed retry may outlive ShutDownOnIOThread or OnWriteError.
++    if (!write_watcher_ || reject_writes_ || !socket_.is_valid() ||
++        socket_.get() != fd)
++      return;
++#endif
+     if (!FlushOutgoingMessagesNoLock())
+       reject_writes_ = write_error = true;
+   }
+--- a/mojo/public/cpp/platform/socket_utils_posix.cc
++++ b/mojo/public/cpp/platform/socket_utils_posix.cc
+@@ -127,10 +127,12 @@
+   }
+   ssize_t sent = HANDLE_EINTR(sendmsg(socket, &msg, kSendmsgFlags));
+ #if BUILDFLAG(IS_QNX)
+-  if (sent < 0) {
++  if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
++    const int saved_errno = errno;
+     fprintf(stderr, "QNX: SendmsgWithHandles nfd=%zu errno=%d\n",
+-            descriptors.size(), errno);
++            descriptors.size(), saved_errno);
+     fflush(stderr);
++    errno = saved_errno;
+   }
+ #endif
+   return sent;

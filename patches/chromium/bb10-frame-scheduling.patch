@@ -1,0 +1,208 @@
+--- a/base/task/thread_pool/worker_thread.cc
++++ b/base/task/thread_pool/worker_thread.cc
+@@ -28,6 +28,11 @@
+ #include "base/time/time_override.h"
+ #include "base/trace_event/base_tracing.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_QNX)
++#include <stdlib.h>
++#include <sys/neutrino.h>
++#include <unistd.h>
++#endif
+ #include "third_party/abseil-cpp/absl/types/optional.h"
+ 
+ #if (BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_NACL)) || BUILDFLAG(IS_FUCHSIA)
+@@ -412,6 +417,27 @@
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ void WorkerThread::RunWorker() {
++#if BUILDFLAG(IS_QNX)
++  // Limit only the current pool worker. Keep the inherited mask and the
++  // browser, renderer, IO and compositor threads unrestricted.
++  if (getenv("BB10_CODE_RUNTIME")) {
++    const long cores = sysconf(_SC_NPROCESSORS_ONLN);
++    if (cores >= 2 && cores <= 32) {
++      const uintptr_t mask = (uintptr_t{1} << (cores - 1)) - 1;
++      const int status =
++          ThreadCtl(_NTO_TCTL_RUNMASK, reinterpret_cast<void*>(mask));
++      static std::atomic_flag reported = ATOMIC_FLAG_INIT;
++      if (!reported.test_and_set()) {
++        char line[96];
++        const int n = snprintf(line, sizeof(line),
++                               "QNX:worker mask=%x status=%d\n",
++                               static_cast<unsigned>(mask), status);
++        if (n > 0 && n < static_cast<int>(sizeof(line)))
++          write(STDERR_FILENO, line, n);
++      }
++    }
++  }
++#endif
+   QNX_TRACE_MSG("QNX:W:1 RunWorker\n");
+   DCHECK_EQ(self_, this);
+   QNX_TRACE_MSG("QNX:W:2 TRACE_INSTANT\n");
+--- a/base/message_loop/message_pump_default.cc
++++ b/base/message_loop/message_pump_default.cc
+@@ -86,7 +86,15 @@
+                     (unsigned)pthread_self(), (void*)this,
+                     (long long)next_work_info.remaining_delay().InMilliseconds());
+ #endif
++#if BUILDFLAG(IS_QNX)
++      // As for the infinite wait above, recheck queued work after a lost
++      // wake. A distant timer must not park a pending compositor commit.
++      const TimeDelta remaining = next_work_info.remaining_delay();
++      event_.TimedWait(remaining > Milliseconds(50) ? Milliseconds(50)
++                                                   : remaining);
++#else
+       event_.TimedWait(next_work_info.remaining_delay());
++#endif
+ #if BUILDFLAG(IS_QNX)
+       QNX_TRACE_FMT("QNX:MPD:Wake tid=%x p=%p inf=0\n",
+                     (unsigned)pthread_self(), (void*)this);
+--- a/cc/trees/layer_tree_host.cc
++++ b/cc/trees/layer_tree_host.cc
+@@ -449,7 +449,22 @@
+   if (commit_completion_event_) {
+     TRACE_EVENT0("cc", "LayerTreeHost::WaitForCommitCompletion");
+     base::ElapsedTimer timer;
++#if BUILDFLAG(IS_QNX)
++    // Keep ownership of the protected tree until the real completion.
++    // Recheck after a lost condition wake and wake an idle impl queue.
++    unsigned attempts = 0;
++    while (!commit_completion_event_->TimedWait(base::Milliseconds(100))) {
++      if (++attempts == 1 || attempts % 10 == 0) {
++        if (task_runner_provider_->HasImplThread())
++          task_runner_provider_->ImplThreadTaskRunner()->PostTask(
++              FROM_HERE, base::BindOnce([] {}));
++        if (attempts == 10)
++          LOG(WARNING) << "BB10 compositor commit pending for 1s";
++      }
++    }
++#else
+     commit_completion_event_->Wait();
++#endif
+     commit_completion_event_ = nullptr;
+     if (for_protected_sequence) {
+       waited_for_protected_sequence_ = true;
+--- a/base/debug/stack_trace_posix.cc
++++ b/base/debug/stack_trace_posix.cc
+@@ -354,38 +354,6 @@
+   return _URC_NO_REASON;
+ }
+ 
+-// State for the .ARM.exidx/CFI unwind performed inside the SIGUSR2 sampler.
+-struct QnxUnwindCtx {
+-  char* buf;
+-  int cap;
+-  int off;
+-  int depth;
+-};
+-// Emits the real return-address chain (with inline dladdr symbolization) for the
+-// current thread. On ARM32-Thumb frame pointers are not unwindable, but the
+-// binary ships .ARM.exidx/CFI tables and QNX's signal trampoline carries CFI, so
+-// _Unwind_Backtrace crosses the signal frame into the interrupted code. This is
+-// the only reliable backtrace mechanism on this target.
+-_Unwind_Reason_Code QnxUnwindTrace(struct _Unwind_Context* ctx, void* arg) {
+-  QnxUnwindCtx* u = static_cast<QnxUnwindCtx*>(arg);
+-  if (u->depth++ > 48)
+-    return _URC_END_OF_STACK;
+-  unsigned ip = static_cast<unsigned>(_Unwind_GetIP(ctx));
+-  if (!ip)
+-    return _URC_NO_REASON;
+-  ip &= ~1u;
+-  if (u->off >= u->cap - 80)
+-    return _URC_END_OF_STACK;
+-  Dl_info di;
+-  if (dladdr(reinterpret_cast<void*>(ip), &di) && di.dli_sname) {
+-    u->off += snprintf(u->buf + u->off, u->cap - u->off, " %x(%s+0x%x)", ip,
+-                       di.dli_sname,
+-                       static_cast<unsigned>((char*)ip - (char*)di.dli_saddr));
+-  } else {
+-    u->off += snprintf(u->buf + u->off, u->cap - u->off, " %x", ip);
+-  }
+-  return _URC_NO_REASON;
+-}
+ }  // namespace
+ #endif  // BUILDFLAG(IS_QNX)
+ 
+@@ -394,65 +362,23 @@
+   // NO malloc or stdio is allowed here.
+ 
+ #if BUILDFLAG(IS_QNX)
+-  // Non-fatal sampling profiler hook: on SIGUSR2 print the current thread's
+-  // PC/LR + a stack scan and RETURN (do not abort). Used to find busy-spin
+-  // hot paths on JS-heavy pages. Triggered by sending SIGUSR2 repeatedly.
++  // The interrupted stack can end at a guard page. Read only the saved
++  // registers, without walking memory or taking the dynamic loader lock.
+   if (signal == SIGUSR2) {
+-    // Per-thread stack sampler (non-fatal): emit one atomic line with this
+-    // thread's PC/LR and every stack word that resolves into the content_shell
+-    // module as an absolute address. Symbolize offline with
+-    //   llvm-addr2line -e out/qnx-arm/exe.unstripped/content_shell <abs-addr>
+-    // The boot watchdog broadcasts SIGUSR2 to all threads before _exit so a
+-    // hang produces a full set of deadlock backtraces.
+-    static char sbuf[4096];
+-    int so = 0;
+-#define SB_APP(...)                                                      \
+-  do {                                                                   \
+-    if (so < (int)sizeof(sbuf) - 1)                                      \
+-      so += snprintf(sbuf + so, sizeof(sbuf) - so, __VA_ARGS__);         \
+-  } while (0)
+-    ucontext_t* suc = (ucontext_t*)void_context;
+-    unsigned spc = 0, slr = 0, ssp = 0;
+-    if (suc) {
+-      spc = suc->uc_mcontext.cpu.gpr[15];
+-      slr = suc->uc_mcontext.cpu.gpr[14];
+-      ssp = suc->uc_mcontext.cpu.gpr[13];
+-    }
+-    SB_APP("QNX:SAMPLE tid=%x pc=0x%x lr=0x%x", (unsigned)pthread_self(), spc,
+-           slr);
+-    Dl_info self_dli;
+-    unsigned exe_base = 0;
+-    if (dladdr((void*)&StackDumpSignalHandler, &self_dli))
+-      exe_base = (unsigned)self_dli.dli_fbase;
+-    Dl_info sdli;
+-    if (spc && dladdr((void*)spc, &sdli) && sdli.dli_sname)
+-      SB_APP(" PC=%s+0x%x", sdli.dli_sname,
+-             (unsigned)((char*)spc - (char*)sdli.dli_saddr));
+-    if (slr && dladdr((void*)slr, &sdli) && sdli.dli_sname)
+-      SB_APP(" LR=%s+0x%x", sdli.dli_sname,
+-             (unsigned)((char*)slr - (char*)sdli.dli_saddr));
+-    SB_APP(" ABS:");
+-    if (ssp > 0x10000 && exe_base) {
+-      unsigned* sp2 = (unsigned*)ssp;
+-      for (int i = 0; i < 400 && (unsigned)(sp2 + i) < 0x7fffffff; i++) {
+-        unsigned code = sp2[i] & ~1u;
+-        Dl_info s2;
+-        if (code > 0x10000 && dladdr((void*)code, &s2) &&
+-            (unsigned)s2.dli_fbase == exe_base)
+-          SB_APP(" %x", code);
+-      }
+-    }
+-    // Real CFI/.ARM.exidx unwind (reliable on ARM32-Thumb, unlike the scan and
+-    // unlike frame pointers): the actual symbolized return-address chain.
+-    SB_APP(" UNW:");
+-    {
+-      QnxUnwindCtx uctx = {sbuf, (int)sizeof(sbuf), so, 0};
+-      _Unwind_Backtrace(&QnxUnwindTrace, &uctx);
+-      so = uctx.off;
+-    }
+-    SB_APP("\n");
+-#undef SB_APP
+-    write(STDERR_FILENO, sbuf, so);
++    const int saved_errno = errno;
++    auto* uc = static_cast<ucontext_t*>(void_context);
++    if (uc) {
++      char line[] = "QNX:SAMPLE tid=00000000 pc=00000000 lr=00000000\n";
++      auto hex = [](char* dst, unsigned value) {
++        for (int i = 7; i >= 0; --i, value >>= 4)
++          dst[i] = "0123456789abcdef"[value & 15];
++      };
++      hex(line + 15, static_cast<unsigned>(pthread_self()));
++      hex(line + 27, uc->uc_mcontext.cpu.gpr[15]);
++      hex(line + 39, uc->uc_mcontext.cpu.gpr[14]);
++      write(STDERR_FILENO, line, sizeof(line) - 1);
++    }
++    errno = saved_errno;
+     return;
+   }
+   {

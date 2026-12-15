@@ -173,8 +173,6 @@ int main(int argc, char **argv) {
 #ifdef BB10_CODE_OSS_188_DEVELOPMENT
   char curl_ca[PATH_MAX];
   if (join_path(curl_ca, sizeof(curl_ca), runtime, "share/git-core/cacert.pem") != 0 ||
-      setenv("BB10_CODE_RUNTIME", runtime, 1) != 0 ||
-      setenv("BB10_CODE_TOUCH_SCROLL", "1", 1) != 0 ||
       setenv("CURL_CA_BUNDLE", curl_ca, 0) != 0) {
     record_launch_status(temporary, "Set curl CA bundle", errno);
     return EXIT_FAILURE;
@@ -182,7 +180,26 @@ int main(int argc, char **argv) {
 
 #endif
 
-#if defined(BB10_CODE_OSS_188_DEVELOPMENT) || defined(BB10_ELECTRON28_RUNTIME)
+#if defined(BB10_CODE_OSS_188_DEVELOPMENT) || defined(BB10_DESKTOP_CONTROLS)
+  if (
+      setenv("BB10_CODE_INPUT_HEALTH", "1", 1) != 0 ||
+      setenv("BB10_CODE_RUNTIME", runtime, 1) != 0 ||
+      setenv("BB10_CODE_TOUCH_SCROLL", "1", 1) != 0) {
+    record_launch_status(temporary, "Set desktop input environment", errno);
+    perror("Set desktop input environment");
+    return EXIT_FAILURE;
+  }
+#endif
+
+#ifdef BB10_PORTRAIT_ONLY
+  if (setenv("BB10_PORTRAIT_ONLY", "1", 1) != 0) {
+    record_launch_status(temporary, "Set portrait orientation", errno);
+    perror("Set portrait orientation");
+    return EXIT_FAILURE;
+  }
+#endif
+
+#if defined(BB10_CODE_OSS_188_DEVELOPMENT) || defined(BB10_ELECTRON28_RUNTIME) || defined(BB10_DESKTOP_CONTROLS)
   // QNX Screen window handles belong to the browser process. BB10 also
   // lacks Chromium's renderer sandbox.
   // Leave V8 tiering at its default in builds without debug assertions.
@@ -191,6 +208,19 @@ int main(int argc, char **argv) {
     // Keep the BB10 loader and bundled bin paths set above. Running a login
     // shell here can reorder PATH before the debugger and Git resolve tools.
     "--force-disable-user-env",
+#endif
+#if defined(BB10_CODE_OSS_188_DEVELOPMENT) || defined(BB10_DESKTOP_CONTROLS)
+    // On BB10 a hidden canvas can block CrRendererMain in OrderingBarrier
+    // while the compositor holds the GPU channel lock across a sync Flush.
+    // Avoid the extra aggressive canvas flush, keeping page throttling on.
+    "--disable-features=CanvasFreeMemoryWhenHidden",
+    "--enable-features=NonBlockingCommit",
+    "--num-raster-threads=2",
+    // Select QNX Screen's CPU-backed canvas for the workbench. GPU channel
+    // fence waits can otherwise stall input indefinitely on the Passport.
+    "--disable-gpu",
+    "--disable-gpu-compositing",
+    "--disable-accelerated-2d-canvas",
 #endif
     "--in-process-gpu",
     "--no-sandbox",

@@ -1,0 +1,111 @@
+--- a/mojo/core/channel_posix.cc
++++ b/mojo/core/channel_posix.cc
+@@ -6,6 +6,10 @@
+ 
+ #include <errno.h>
+ #include <sys/socket.h>
++#if BUILDFLAG(IS_QNX)
++#include <sys/ioctl.h>
++#include <unistd.h>
++#endif
+ 
+ #include <atomic>
+ #include <limits>
+@@ -213,6 +217,29 @@
+   return true;
+ }
+ 
++#if BUILDFLAG(IS_QNX)
++// QNX select can miss socket readiness. Verify that bytes actually stayed
++// queued across two samples with no intervening read before taking over.
++// Always use the normal recvmsg path to preserve descriptor ordering.
++void ChannelPosix::CheckPendingRead(int fd) {
++  if (!read_watcher_ || !socket_.is_valid() || socket_.get() != fd)
++    return;
++  int bytes = 0;
++  const bool pending = ioctl(fd, FIONREAD, &bytes) == 0 && bytes > 0;
++  const bool missed = pending && pending_at_last_check_ && !read_since_check_;
++  pending_at_last_check_ = pending;
++  read_since_check_ = false;
++  io_task_runner_->PostDelayedTask(
++      FROM_HERE, base::BindOnce(&ChannelPosix::CheckPendingRead, this, fd),
++      base::Milliseconds(200));
++  if (missed) {
++    fprintf(stderr, "QNX:IPC stalled read pid=%d fd=%d queued=%d\n",
++            static_cast<int>(getpid()), fd, bytes);
++    OnFileCanReadWithoutBlocking(fd);
++  }
++}
++#endif
++
+ void ChannelPosix::StartOnIOThread() {
+   DCHECK(!read_watcher_);
+   DCHECK(!write_watcher_);
+@@ -226,6 +253,10 @@
+       socket_.get(), true /* persistent */, base::MessagePumpForIO::WATCH_READ,
+       read_watcher_.get(), this);
+   QNX_TRACE_FMT("QNX:Mojo:WatchFD ok=%d\n", ok);
++#if BUILDFLAG(IS_QNX)
++  if (getenv("BB10_CODE_INPUT_HEALTH"))
++    CheckPendingRead(socket_.get());
++#endif
+   base::AutoLock lock(write_lock_);
+   FlushOutgoingMessagesNoLock();
+ }
+@@ -308,6 +339,9 @@
+       incoming_fds_.emplace_back(std::move(incoming_fd));
+ 
+     if (read_result > 0) {
++#if BUILDFLAG(IS_QNX)
++      read_since_check_ = true;
++#endif
+ #if defined(__QNX__)
+       QNX_NAV_LOG_FMT("QNX:Mojo:ChanRead pid=%d fd=%d bytes=%zd\n",
+                       static_cast<int>(getpid()), fd, read_result);
+--- a/mojo/core/channel_posix.h
++++ b/mojo/core/channel_posix.h
+@@ -66,6 +66,12 @@
+   scoped_refptr<base::SingleThreadTaskRunner> io_task_runner_;
+ 
+  private:
++#if BUILDFLAG(IS_QNX)
++  void CheckPendingRead(int fd);
++  bool read_since_check_ = true;
++  bool pending_at_last_check_ = false;
++#endif
++
+   void WaitForWriteOnIOThread();
+   void WaitForWriteOnIOThreadNoLock();
+ 
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_window.cc
+@@ -3,6 +3,8 @@
+ 
+ #include "ui/ozone/platform/qnx_screen/qnx_screen_sizes.h"
+ #include "ui/ozone/platform/qnx_screen/qnx_screen_window.h"
++#include "base/time/time.h"
++#include "ui/events/event.h"
+ 
+ #include <screen/screen.h>
+ #include <unistd.h>
+@@ -445,6 +447,20 @@
+   if (s_dispatch_count++ < 8)
+     QNX_TRACE_FMT("QNX:OzWin: dispatch->delegate #%d vis=%d\n",
+                   s_dispatch_count, visible_ ? 1 : 0);
++  // Count input edges only. Never record key codes, text or positions.
++  static const bool trace_input = getenv("BB10_CODE_INPUT_HEALTH") != nullptr;
++  if (trace_input && (event->type() == ET_TOUCH_PRESSED ||
++                      event->type() == ET_MOUSE_PRESSED ||
++                      event->type() == ET_KEY_PRESSED)) {
++    static unsigned presses = 0;
++    static base::TimeTicks last;
++    ++presses;
++    const auto now = base::TimeTicks::Now();
++    if (now - last >= base::Milliseconds(500)) {
++      fprintf(stderr, "QNX:input presses=%u\n", presses);
++      last = now;
++    }
++  }
+   delegate_->DispatchEvent(event);
+   return POST_DISPATCH_STOP_PROPAGATION;
+ }

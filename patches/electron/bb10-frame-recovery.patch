@@ -1,0 +1,45 @@
+--- a/shell/renderer/api/electron_api_web_frame.cc
++++ b/shell/renderer/api/electron_api_web_frame.cc
+@@ -77,6 +77,12 @@
+ };
+ 
+ }  // namespace gin
++
++#if BUILDFLAG(IS_QNX)
++namespace blink {
++bool RecoverQnxWorkbenchFrame(WebFrameWidget* widget);
++}
++#endif
+ 
+ namespace electron {
+ 
+@@ -342,6 +348,9 @@
+         .SetMethod("setName", &WebFrameRenderer::SetName)
+         .SetMethod("setZoomLevel", &WebFrameRenderer::SetZoomLevel)
+         .SetMethod("getZoomLevel", &WebFrameRenderer::GetZoomLevel)
++#if BUILDFLAG(IS_QNX)
++        .SetMethod("recoverQnxFrame", &WebFrameRenderer::RecoverQnxFrame)
++#endif
+         .SetMethod("setZoomFactor", &WebFrameRenderer::SetZoomFactor)
+         .SetMethod("getZoomFactor", &WebFrameRenderer::GetZoomFactor)
+         .SetMethod("getWebPreference", &WebFrameRenderer::GetWebPreference)
+@@ -440,6 +449,19 @@
+     web_contents_utility_remote->SetTemporaryZoomLevel(level);
+   }
+ 
++#if BUILDFLAG(IS_QNX)
++  bool RecoverQnxFrame(v8::Isolate* isolate) {
++    content::RenderFrame* renderer;
++    if (!getenv("BB10_CODE_INPUT_HEALTH") ||
++        !MaybeGetRenderFrame(isolate, "recoverQnxFrame", &renderer) ||
++        !renderer->IsMainFrame())
++      return false;
++    auto* frame = renderer->GetWebFrame();
++    auto* widget = frame ? frame->FrameWidget() : nullptr;
++    return widget && blink::RecoverQnxWorkbenchFrame(widget);
++  }
++#endif
++
+   double GetZoomLevel(v8::Isolate* isolate) {
+     double result = 0.0;
+     content::RenderFrame* render_frame;

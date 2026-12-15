@@ -1,0 +1,96 @@
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.cc
+@@ -122,14 +122,8 @@
+                                         reinterpret_cast<void**>(displays.data())) &&
+         !screen_get_display_property_iv(displays.front(), SCREEN_PROPERTY_SIZE, size) &&
+         size[0] == 1440 && size[1] == 1440) {
+-      // As in the BB10 framebuffer backend, leave this session unbound,
+-      // below normal app input. Keypad contacts can arrive without a device.
+-      int order = -1;
+-      if (!screen_create_session_type(&keypad_session_, ctx_, SCREEN_EVENT_MTOUCH_TOUCH) &&
+-          screen_set_session_property_iv(keypad_session_, SCREEN_PROPERTY_ZORDER, &order)) {
+-        screen_destroy_session(keypad_session_);
+-        keypad_session_ = nullptr;
+-      }
++      has_touch_keypad_ = true;
++      SetKeypadSessionActive(true);
+     } else if (size[0] == 720 && size[1] == 720) {
+       classic_ = true;
+       setenv("QNX_SCREEN_OUTPUT_WIDTH", "720", 0);
+@@ -170,8 +164,7 @@
+ 
+ QnxScreenEventSource::~QnxScreenEventSource() {
+   poll_timer_.Stop();
+-  if (keypad_session_)
+-    screen_destroy_session(keypad_session_);
++  SetKeypadSessionActive(false);
+   if (joystick_session_)
+     screen_destroy_session(joystick_session_);
+   if (bps_initialized_) {
+@@ -236,6 +229,30 @@
+   }
+   pad_down_ = down;
+   PadMouse(EF_LEFT_MOUSE_BUTTON, down);
++}
++
++void QnxScreenEventSource::SetKeypadSessionActive(bool active) {
++  if (!active && keypad_session_) {
++    screen_destroy_session(keypad_session_);
++    keypad_session_ = nullptr;
++    unnamed_keypad_ids_.clear();
++    return;
++  }
++  if (!active || !has_touch_keypad_ || keypad_session_)
++    return;
++
++  // Keep the session below the app's normal touchscreen input. Release it
++  // in the background so another app can receive unnamed keypad contacts.
++  // Recreating it when activated gives it precedence over equally ordered
++  // sessions left behind by other running apps.
++  int order = -1;
++  if (!screen_create_session_type(&keypad_session_, ctx_,
++                                  SCREEN_EVENT_MTOUCH_TOUCH) &&
++      screen_set_session_property_iv(keypad_session_, SCREEN_PROPERTY_ZORDER,
++                                     &order)) {
++    screen_destroy_session(keypad_session_);
++    keypad_session_ = nullptr;
++  }
+ }
+ 
+ void QnxScreenEventSource::PollEvents() {
+@@ -331,6 +348,9 @@
+             cb();
+           break;
+         }
++        case NAVIGATOR_WINDOW_INACTIVE:
++          SetKeypadSessionActive(false);
++          break;
+         case NAVIGATOR_WINDOW_ACTIVE:
+         case NAVIGATOR_WINDOW_STATE: {
+           // Navigator snapshots the composited window for the Active Frame.
+@@ -339,6 +359,7 @@
+                               ? NAVIGATOR_WINDOW_FULLSCREEN
+                               : navigator_event_get_window_state(event);
+           foreground_ = st == NAVIGATOR_WINDOW_FULLSCREEN;
++          SetKeypadSessionActive(foreground_);
+           const bool visible = foreground_ || st == NAVIGATOR_WINDOW_THUMBNAIL;
+           if (!foreground_) {
+             joystick_down_ = false;
+--- a/ui/ozone/platform/qnx_screen/qnx_screen_event_source.h
++++ b/ui/ozone/platform/qnx_screen/qnx_screen_event_source.h
+@@ -33,6 +33,7 @@
+   void RepaintToolbar();
+   void PadMouse(int button, bool down);
+   void UpdatePadButton();
++  void SetKeypadSessionActive(bool active);
+   bool ProcessKeypad(screen_event_t event, int type);
+   void PositionCursor();
+   using WheelBatch = QnxWheelBatch<screen_window_t>;
+@@ -48,6 +49,7 @@
+   bool pad_down_ = false;
+   bool joystick_down_ = false;
+   bool classic_ = false;
++  bool has_touch_keypad_ = false;
+   bool foreground_ = true;
+   std::set<int> unnamed_keypad_ids_;
+   screen_session_t keypad_session_ = nullptr;

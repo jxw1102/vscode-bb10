@@ -24,6 +24,28 @@ The bundled Open Remote – SSH extension opens remote folders in the same windo
 2. Tap **Connect**. To reconnect later, open the Command Palette and run **Remote-SSH: Connect to Host...**.
 3. Verify the host fingerprint, sign in and choose **File → Open Folder**. Search, terminal commands and workspace extensions run on the remote machine.
 
+### Performance on BlackBerry 10
+
+Code discovers Git repositories when you open their files. To scan every subfolder again, set `git.autoRepositoryDetection` to `true`. The bundled Git extension and matching Mac server run up to two Git commands at once per extension host. Terminal commands run independently. The editor batches file notifications over 80 ms and keeps a single inline suggestion request active.
+
+The BB10 launcher enables Chromium's nonblocking commits and requests two raster threads. Chromium pool workers leave one logical CPU available on multicore phones. The UI, compositor, system services and other apps can still use every core. Reduced motion is on by default and can be changed in Settings.
+
+Build 65 uses software compositing for Code on BB10. The window draws through QNX Screen without waiting for GPU fences. Redrawing the whole screen can cost more CPU time, and extensions that require WebGL may be affected. Electron reads the current zoom directly from the rendered view so the control strip can size itself without waiting for the browser process.
+
+### Coding agents over SSH
+
+Open a trusted SSH folder and tap the provider name in the status bar. Choose **Select Provider** to switch models or **Open Chat** to ask a question in the VS Code sidebar. The provider runs on the SSH host through the existing connection.
+
+- Describe a task in plain language. For example, “Run the tests and fix the failing parser.” Normal chat uses the selected agent’s tools in the SSH workspace. The agent can run commands, build projects, run tests and change files directly. The host account and provider determine permissions. Tasks that require an interactive approval may need the provider’s terminal session.
+- Save relevant drafts first. Host changes go directly to disk and may be outside the editor’s Undo history. Check Source Control to review the result. Chat can send selected text, nearby code and project context to the provider.
+- To use editor-managed changes, turn off **Cyberberry › Agents: Use Host Tools** (`cyberberry.agents.useHostTools`). Ollama always uses this mode. File and folder moves take effect directly, text edits stay unsaved and file deletion requires confirmation.
+- Use `/explain` for an answer without edits or `/provider` to switch providers.
+- Select code and type `/edit` followed by your instructions. Choose **Review changes** to see a diff, then **Apply** or **Discard**. Applied changes stay unsaved and can be undone.
+- Choose **Suggest Code** and press **Tab** to accept the inline suggestion. Automatic completions are off by default. Enabling them sends nearby code as you type and may consume quota.
+- Interactive terminal sessions remain available separately for provider permission prompts.
+
+For GitHub Copilot, Claude Code, Codex or Grok Build, install the matching CLI (`copilot`, `claude`, `codex` or `grok`) and sign in on the host. Make it available to noninteractive SSH sessions. **Custom API** uses Copilot CLI with `COPILOT_PROVIDER_BASE_URL` and `COPILOT_MODEL` in the host environment. Set `COPILOT_PROVIDER_TYPE` and `COPILOT_PROVIDER_API_KEY` there if needed. Keep credentials out of project files. For **Ollama**, run the server on the host and enter the installed model name and loopback port.
+
 ## Keyboard and touch controls
 
 | Action | How to use it |
@@ -32,7 +54,10 @@ The bundled Open Remote – SSH extension opens remote folders in the same windo
 | Switch between typing and mouse control | Tap the icon between **→** and **Home**. A blue mouse icon indicates mouse mode. |
 | Move the pointer | In mouse mode, slide a finger across the Passport keyboard or use the Classic trackpad. |
 | Click or right-click | In mouse mode, tap the Passport keyboard with one finger to click or two fingers to right-click. |
-| Scroll | Swipe the touchscreen, or slide two fingers across the Passport keyboard in mouse mode. |
+| Drag | In mouse mode, position the pointer and tap the mouse icon with the filled left button at the end of the strip. Move the pointer, then tap the blue button again to drop. Switching to keyboard mode also releases the button. |
+| Scroll by touch | Swipe vertically or horizontally on the area you want to scroll. Long unwrapped lines scroll sideways. |
+| Move the text caret | In keyboard mode, double-tap the Passport keys without pressing down. Swipe left or right by character, or up or down by line. Swipe again within 2.5 seconds to keep moving. Typing, touching the screen or waiting 2.5 seconds restores scrolling. |
+| Scroll with the Passport keyboard | In keyboard mode, tap the editor or pane, then slide one finger across the keys. In mouse mode, place the pointer over the pane and slide two fingers. |
 
 ## Offline editing and extensions
 
@@ -53,7 +78,7 @@ shasum -a 256 -c out/Code.bar.sha256
 
 The packager checks the ARM executables, package identity, icon, workbench checksums, BB10 input support and bundled SSH extension before replacing `out/Code.bar`. Increment the build number for each device update.
 
-For build 55, run these checks from the same directory on the Mac.
+For build 60, run these checks from the same directory on the Mac.
 
 ```sh
 python3 build/check-single-window.py
@@ -63,6 +88,12 @@ python3 build/check-browser-invocation.py
 ```
 
 The first two checks run the packaged workbench on desktop Electron. The last two simulate Navigator events. On a Passport, minimize Code with an editor open and check that its Active Frame shows the editor. Switch away and back, restore Code and confirm the same tabs are usable. Follow the CyberBerry link in About to check the native browser handoff.
+
+Build 59 keeps the GPU channel open when Navigator delays a flush reply. `python3 build/check-gpu-flush.py` exercises the Chromium method with controlled replies, including a delayed reply followed by more drawing work and a real disconnect. The renderer releases its channel lock between checks. If the service stays connected but never replies, the requesting thread can still wait. On hardware, check that the editor repaints after a lock and unlock and that the application log stays free of repeated `Creation of MappableSharedImage failed` errors.
+
+### Remove test installers
+
+After installation finishes, copy [cleanup-passport-bars.sh](build/cleanup-passport-bars.sh) to the Passport. Run `sh cleanup-passport-bars.sh --list` on the phone to review the matching staged BARs in `/var/android`. Run `sh cleanup-passport-bars.sh --delete` to remove them. Wait until all uploads and installations have finished. The script checks filenames and package manifests and leaves installed apps and their data intact.
 
 ## Electron 28 runtime
 
@@ -91,13 +122,19 @@ Both launchers use threaded compositing in build 44. Disabling it caused remote 
 
 Build 41 combines consecutive wheel movement within each native event poll. A reversal, new target or button edge ends the batch. The workbench uses the modern wheel delta when Electron reports zero legacy ticks. Run `bash build/check-scroll-editor.sh out/Code.bar` on the Mac to exercise the BB10 recognizers and check editor movement using the packaged workbench. The test sends their output through Electron on the Mac. It does not measure phone latency.
 
+To check gesture recognition on ARM, run `build/build-input-tests.sh` and copy the three binaries from `out/input-tests/` to a temporary directory on the Passport. Run them with `LD_LIBRARY_PATH` set to Code’s installed `app/native/runtime` directory. The first two tests, `pad-pointer.arm` and `wheel-batch.arm`, exit silently on success. Save the standard output of `scroll-editor.arm` as `device-deltas` and copy it back to the Mac. Run `bash build/check-scroll-editor.sh out/Code.bar device-deltas` to compare the ARM results with the host and replay them in the editor.
+
+These tests use simulated contacts. For a physical check, open a long file with word wrap off and tap a line. Swipe across the keys in keyboard mode to scroll sideways. Double-tap the keys and swipe in each direction to move the caret. Lift your finger, wait three seconds and swipe again. The view should scroll while the caret stays in place. In mouse mode, verify one-finger pointer movement and two-finger scrolling.
+
 The editor and terminal use DejaVu Sans Mono. Code includes native curl with the same CA bundle as Git. From build 40, choose **Terminal → Select Default Profile → BerryCore** and open a new terminal to use [BerryCore](https://github.com/sw7ft/BerryCore) installed at `/accounts/1000/shared/misc/berrycore`. The built-in profile asks before loading shared tools because other apps can modify shared storage. Choose **Use sh** to continue with the standard shell. If the BerryCore bin directory is missing, Code opens sh automatically.
 
 The built-in profile locates bundled tools from the installed application path. It searches those first, then BerryCore bin and sbin. A user-defined BerryCore profile takes precedence. Remove the manual entry from `terminal.integrated.profiles.linux` to use the new built-in profile. Existing sessions keep their environment. The [manual template](ports/code-oss-1.88.1/berrycore-profile.json) is also available for custom configurations.
 
+Build 60 lets Code reserve the soft keyboard height once, below the control strip. Other Electron apps retain Chromium’s normal keyboard handling. Run `python3 build/check-keyboard-insets.py` to check both paths. On the Passport, show the symbols row and swipe up at the end of a file. The title bar should stay visible and the shortcut strip should touch the keyboard.
+
 The control strip offers one-shot modifiers and navigation keys. Tap Ctrl, then Shift, then press P to open the Command Palette. Tap a lit modifier again to disarm it. Tap the icon between **→** and **Home** to switch modes. It shows a keyboard by default and a mouse on a blue background when active. Mouse mode translates the Passport's capacitive keyboard contacts or the Classic trackpad into mouse input. In mouse mode, tap the Passport keypad with one finger to left-click or two fingers to right-click. Slide two fingers to scroll the surface under the pointer. The first direction selects horizontal or vertical scrolling until both contacts lift. The pointer travels at half the original gain and retains fractional steps. Normal key presses cancel pending keypad gestures. The native keyboard-height event reserves space above the soft keyboard.
 
-In build 25, a dedicated thread positions the pointer in a QNX Screen child window. Movement skips stale positions and can continue while the editor repaints. Input delivery and click handling still depend on the Electron event loop. Test with `.work/host-electron/Electron.app/Contents/MacOS/Electron build/check-bb10-input.cjs` after staging, then run the native tests using the compile command in [check-pad-pointer.cc](build/check-pad-pointer.cc). The [cursor test](build/check-cursor-layer.cc) runs the production thread against a simulated Screen window. It stalls the first display post and checks that 10,000 moves produce just one subsequent update at the newest position. It also checks hiding and restoring the cursor at both sizes. Run the compile command at the top of the test, then execute `out/check-cursor-layer`. Physical gestures and display latency need separate device verification.
+In build 25, a dedicated thread positions the pointer in a QNX Screen child window. Movement skips stale positions and can continue while the editor repaints. Input delivery and click handling still depend on the Electron event loop. Test with `.work/host-electron/Electron.app/Contents/MacOS/Electron build/check-bb10-input.cjs` after packaging, then run the native tests using the compile command in [check-pad-pointer.cc](build/check-pad-pointer.cc). The [cursor test](build/check-cursor-layer.cc) runs the production thread against a simulated Screen window. It stalls the first display post and checks that 10,000 moves produce just one subsequent update at the newest position. It also checks hiding and restoring the cursor at both sizes. Run the compile command at the top of the test, then execute `out/check-cursor-layer`. Physical gestures and display latency need separate device verification.
 
 Extension search uses the [Open VSX adapter](https://github.com/eclipse-openvsx/openvsx/wiki/Using-Open-VSX-in-VS-Code) and requires network access. Use `@builtin` or `@installed` for local searches and **Extensions: Install from VSIX** for local packages. Extensions that require a newer API or native binaries for another operating system may not run.
 
@@ -128,7 +165,7 @@ python3 build/check-remote-ssh.py out/Code.bar
 
 The workbench test loads the extension extracted from the BAR into an isolated Mac workbench. It adds a target through the Remote menu, restarts Code and checks the host picker. The bootstrap test launches a disposable copy of the Mac server twice and checks that the process and listening port stay the same. The full SSH test uses a temporary OpenSSH listener on 127.0.0.1 with disposable keys and a pinned test host key. It uses the target parser and SSH extension extracted from the BAR. Two separate Code sessions open the same temporary Git workspace, save edits, search for the file and run Git in a terminal with a server-only environment marker. Each session also launches a JavaScript calculation on the host. The test checks both paused source locations, local variables, a watch value and the completed output from the remote Node executable. Both sessions must use the same Code server process. These Mac tests leave the phone untouched. They do not exercise QNX networking, the BB10 input path or interactive sign-in.
 
-The installer stages the server under `~/.vscode-server-oss/bin/<commit>` without replacing an existing installation. The extension starts it on demand over SSH. No public server port is required beyond SSH. Other host platforms need their own matching server. The stock VSCodium 1.88.1.24104 Linux x64 package has a different commit. Keep server validation set to strict.
+The installer stages the server under `~/.vscode-server-oss/bin/<commit>` and preserves existing server data. On a matching installation it updates the bundled Git extension with the two-command queue. It rejects an unrecognized Git bundle. The extension starts it on demand over SSH. No public server port is required beyond SSH. Other host platforms need their own matching server. The stock VSCodium 1.88.1.24104 Linux x64 package has a different commit. Keep server validation set to strict.
 
 <details>
 <summary>Passport test history</summary>

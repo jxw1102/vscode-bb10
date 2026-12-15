@@ -4,21 +4,43 @@ set -euo pipefail
 project="$(cd "$(dirname "$0")/.." && pwd)"
 src="$project/.work/chromium-build/src"
 
-apply() {
-    local checkout="$1"
-    local patch="$2"
-    local revision="$3"
+checkout=
+revision=
+series=()
+
+flush_series() {
+    [[ -n "$checkout" ]] || return 0
     if [[ "$(git -C "$checkout" rev-parse HEAD)" != "$revision" ]]; then
         printf 'Unexpected revision for %s\n' "$checkout" >&2
         return 1
     fi
-    if git -C "$checkout" apply --reverse --check "$patch" >/dev/null 2>&1; then
-        printf 'Already applied %s\n' "$(basename "$patch")"
+    if python3 "$project/build/check-source-series.py" "$checkout" "$revision" "${series[@]}"; then
+        printf 'Verified %s patches in %s\n' "${#series[@]}" "$checkout"
+        return 0
     else
-        git -C "$checkout" apply --check "$patch"
-        git -C "$checkout" apply "$patch"
-        printf 'Applied %s\n' "$(basename "$patch")"
+        local status=$?
+        [[ $status == 3 ]] || return "$status"
     fi
+    local patch
+    for patch in "${series[@]}"; do
+        if git -C "$checkout" apply --reverse --check "$patch" >/dev/null 2>&1; then
+            printf 'Already applied %s\n' "$(basename "$patch")"
+        else
+            git -C "$checkout" apply --check "$patch"
+            git -C "$checkout" apply "$patch"
+            printf 'Applied %s\n' "$(basename "$patch")"
+        fi
+    done
+}
+
+apply() {
+    if [[ "$checkout" != "$1" || "$revision" != "$3" ]]; then
+        flush_series
+        checkout="$1"
+        revision="$3"
+        series=()
+    fi
+    series+=("$2")
 }
 
 berry=c564cf29ec74e01fbafcabba31a1fc5b51741a4b
@@ -85,6 +107,17 @@ apply "$src" "$project/patches/chromium/bb10-runtime-logging.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-pad-pointer.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-cursor-layer.patch" "$berry"
 apply "$src" "$project/patches/chromium/bb10-active-frame.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-pad-hold.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-keypad-session-focus.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-portrait-window.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-gpu-flush.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-mojo-write.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-frame-scheduling.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-pending-draw.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-input-health.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-frame-recovery.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-code-frame-limit.patch" "$berry"
+apply "$src" "$project/patches/chromium/bb10-activation-ack.patch" "$berry"
 git -C "$src" show "$berry:deploy/patches/skia-qnx-bb10.patch" > "$project/out/berry-skia.patch"
 apply "$src/third_party/skia" "$project/out/berry-skia.patch" 349c1179c43ef46f2804404952b9460dc007d76a
 apply "$src/third_party/skia" "$project/patches/skia/bb10-native-fontconfig.patch" 349c1179c43ef46f2804404952b9460dc007d76a
@@ -122,6 +155,8 @@ apply "$src/electron" "$project/patches/electron/bb10-process-memory-metrics.pat
 apply "$src/electron" "$project/patches/electron/bb10-preferred-languages.patch" b70b76e97f17e81fbde69dc69a6535a033220f29
 apply "$src/electron" "$project/patches/electron/bb10-hub-tray.patch" b70b76e97f17e81fbde69dc69a6535a033220f29
 apply "$src/electron" "$project/patches/electron/bb10-keyboard-height.patch" b70b76e97f17e81fbde69dc69a6535a033220f29
+apply "$src/electron" "$project/patches/electron/bb10-local-zoom.patch" b70b76e97f17e81fbde69dc69a6535a033220f29
+apply "$src/electron" "$project/patches/electron/bb10-frame-recovery.patch" b70b76e97f17e81fbde69dc69a6535a033220f29
 
 boringssl="$src/third_party/boringssl/src"
 boringssl_revision=c38dc29860a72540eb2c4fdb8a8bfb27ef94ddf3
@@ -145,3 +180,5 @@ apply "$src/third_party/pdfium" "$project/patches/pdfium/bb10-portability.patch"
 apply "$src/third_party/pdfium" "$project/patches/pdfium/bb10-rendering.patch" a3895af47f600e3f9677f31fa39e15bd01c18457
 apply "$src/third_party/pdfium" "$project/patches/pdfium/bb10-system-fonts.patch" a3895af47f600e3f9677f31fa39e15bd01c18457
 apply "$src/third_party/catapult" "$project/patches/catapult/bb10-host-python.patch" 47efdb4b1428e549c58a6d6c2fa79c4a8ceaf9b4
+
+flush_series

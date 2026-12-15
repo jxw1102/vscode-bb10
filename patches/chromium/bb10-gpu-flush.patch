@@ -1,0 +1,74 @@
+--- a/gpu/ipc/client/gpu_channel_host.cc
++++ b/gpu/ipc/client/gpu_channel_host.cc
+@@ -12,6 +12,11 @@
+ #include "base/memory/ptr_util.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
++#if BUILDFLAG(IS_QNX)
++#include "base/logging.h"
++#include "base/memory/ref_counted.h"
++#include "base/synchronization/waitable_event.h"
++#endif
+ #include "gpu/command_buffer/common/gpu_memory_buffer_support.h"
+ #include "gpu/ipc/client/client_shared_image_interface.h"
+ #include "gpu/ipc/common/command_buffer_id.h"
+@@ -117,6 +122,59 @@
+   InternalFlush(deferred_message_id);
+ 
+   if (deferred_message_id > verified_deferred_message_id_) {
++#if BUILDFLAG(IS_QNX)
++    // The BB10 compositor can wait indefinitely in a synchronous Mojo Flush
++    // while the renderer needs context_lock_ to hide its canvases. Post an
++    // asynchronous fence on IO, where the reply can run even if the caller
++    // is waiting. Keep the event alive for delayed replies. Never count work
++    // enqueued during the wait as verified by this fence.
++    if (!io_thread_->RunsTasksInCurrentSequence()) {
++      if (IsLost())
++        return;
++      const uint32_t target = flushed_deferred_message_id_;
++      if (target <= verified_deferred_message_id_)
++        return;
++      using Fence = base::RefCountedData<base::WaitableEvent>;
++      auto fence = base::MakeRefCounted<Fence>();
++      // Navigator can suspend either end of the channel. A late reply is
++      // not a disconnect. Closing a healthy pipe here permanently breaks
++      // shared image allocation on the in-process BB10 GPU.
++      for (unsigned attempt = 0; ; ++attempt) {
++        bool acknowledged = false;
++        {
++          base::AutoUnlock unlock(context_lock_);
++          // Retry lost replies at 3s and 10s without unbounded callbacks.
++          if ((attempt < 2 || attempt == 6 || attempt == 20) &&
++              !io_thread_->PostTask(
++                  FROM_HERE, base::BindOnce(
++                      [](mojo::SharedAssociatedRemote<mojom::GpuChannel> channel,
++                         scoped_refptr<Fence> reply) {
++                        channel->Flush(base::BindOnce(
++                            [](scoped_refptr<Fence> done) {
++                              done->data.Signal();
++                            },
++                            std::move(reply)));
++                      },
++                      gpu_channel_, fence))) {
++            // The IO runner has stopped accepting tasks during shutdown.
++            connection_tracker_->OnDisconnectedFromGpuProcess();
++            return;
++          }
++          acknowledged = fence->data.TimedWait(base::Milliseconds(500));
++        }
++        // A concurrent, later fence may have already covered our work.
++        if (IsLost() || verified_deferred_message_id_ >= target)
++          return;
++        if (acknowledged)
++          break;
++        if (attempt == 4)
++          LOG(WARNING) << "BB10 GPU flush delayed, waiting for ordered reply";
++      }
++      verified_deferred_message_id_ =
++          std::max(verified_deferred_message_id_, target);
++      return;
++    }
++#endif
+     mojo::SyncCallRestrictions::ScopedAllowSyncCall allow_sync;
+     GetGpuChannel().Flush();
+     verified_deferred_message_id_ = flushed_deferred_message_id_;

@@ -36,6 +36,18 @@ def verify(bar, version, icon):
             'versionNumber': '1.88.1', 'buildId': version,
         }.items():
             require(descriptor.findtext('{*}' + key) == expected, 'Unexpected descriptor ' + key)
+        if int(version) >= 76:
+            images = [item.text for item in descriptor.findall('{*}splashScreens/{*}image')]
+            require(sorted(images) == ['splash-1440x1440.png', 'splash-720x720.png'],
+                    'Unexpected Code splash screens')
+            manifest = archive.read('META-INF/MANIFEST.MF').decode().splitlines()
+            splash = next(line for line in manifest if line.startswith('Entry-Point-Splash-Screen:'))
+            for size in (720, 1440):
+                name = f'splash-{size}x{size}.png'
+                require(f'{{{size}x{size}}}native/{name}' in splash, 'Unregistered ' + name)
+                png = archive.read('native/' + name)
+                require(png.startswith(b'\x89PNG\r\n\x1a\n') and
+                        png[16:24] == size.to_bytes(4, 'big') * 2, 'Invalid ' + name)
         if int(version) >= 55:
             description = Path(__file__).resolve().parents[1] / 'packaging/Code-description.txt'
             require(descriptor.findtext('{*}description') == description.read_text().rstrip('\n'),
@@ -56,6 +68,9 @@ def verify(bar, version, icon):
         for switch in (b'--force-disable-user-env', b'BB10_CODE_TOUCH_SCROLL'):
             require(switch in launcher, f'Missing launcher option {switch!r}')
         engine = archive.read('native/runtime/electron')
+        if int(version) >= 60:
+            require(b'BB10_CODE_RUNTIME' in engine and b'BB10_CODE_RUNTIME' in launcher,
+                    'Missing Code keyboard viewport handling')
         for flag in (b'bb10-keyboard-height', b'BB10_PAD_MOUSE', b'BB10_CODE_TOUCH_SCROLL'):
             require(flag in engine, f'Missing BB10 input support {flag!r}')
         product = json.loads(archive.read(root + 'product.json'))
@@ -68,7 +83,73 @@ def verify(bar, version, icon):
             digest = base64.b64encode(hashlib.sha256(content).digest()).decode().rstrip('=')
             require(digest == expected, 'Checksum mismatch for ' + name)
         js = archive.read(root + 'out/' + workbench)
+        if int(version) >= 67:
+            strip = archive.read(root + 'out/' + preload)
+            main = archive.read(root + 'out/vs/code/electron-main/main.js')
+            require(b'BB10_PAD_HOLD' in engine and b'BB10_PAD_HOLD' in main and
+                    b"send('PadHold'" in strip and b"'F5'" not in strip, 'Missing hold button')
+            for event in (b'bb10-menu-open', b'bb10-menu-close'):
+                require(event in js and event in strip, 'Missing menu inset event')
+        if int(version) >= 75:
+            require(b'b.EventType.RESIZE,event=>{event.isTrusted&&this.menubar&&' in js,
+                    'Keyboard resize would dismiss the title menu')
+            require(b'QNX:activation ack' in engine, 'Missing activation acknowledgement')
+        if int(version) >= 74:
+            for action in (b'startVoiceChat', b'installVoiceChat'):
+                start = js.index(b'workbench.action.chat.' + action + b'"')
+                require(js[start:js.index(b'})}async run(', start)].endswith(b'menu:[]'),
+                        'Unexpected voice chat button')
+        if int(version) >= 70:
+            require(b'recoverQnxFrame' in engine and b'QNX:sink lost' in engine and
+                    b't.recoverQnxFrame' in strip, 'Missing compositor recovery')
+        if int(version) >= 69:
+            require(b'BB10_CODE_INPUT_HEALTH' in launcher and b'QNX:IPC stalled read' in engine
+                    and b'QNX:input presses=' in engine, 'Missing native input health support')
+            require(b'bb10:paint' in strip and b'bb10:paint' in main, 'Missing frame reporting')
+        if int(version) >= 65:
+            for flag in (b'--disable-gpu', b'--disable-gpu-compositing',
+                         b'--disable-accelerated-2d-canvas'):
+                require(flag + b'\0' in launcher, 'Missing software rendering flag ' + str(flag))
+        if int(version) >= 63:
+            from bb10_performance import PORT
+            for flag in (b'--num-raster-threads=2', b'--enable-features=NonBlockingCommit'):
+                require(flag + b'\0' in launcher, 'Missing launcher flag ' + str(flag))
+            require(b'QNX:worker mask=' in engine, 'Missing thread-pool affinity')
+            require((PORT/'file-batch.js').read_bytes() in js, 'Missing watcher batching')
+            require(b'me.agent?.id!=="cyberberry.agent"' in js, 'Missing full Chat response rendering')
+            git = archive.read(root+'extensions/git/dist/main.js')
+            require(git.startswith((PORT/'git-queue.js').read_bytes()) and git.count(b'await bb10GitSlot()')==5,
+                    'Git concurrency queue missing or incomplete')
+            check_script('git/dist/main.js',git)
+        if int(version) >= 58:
+            agent = root + 'extensions/cyberberry.ssh-agents/'
+            members = ['package.json', 'extension.cjs', 'LICENSE.txt']
+            if int(version) >= 61:
+                members.append('chat.cjs')
+                check_script('ssh-agents/chat.cjs',archive.read(agent+'chat.cjs'))
+            if int(version) >= 73:
+                members.append('project.cjs')
+                check_script('ssh-agents/project.cjs',archive.read(agent+'project.cjs'))
+            for member in members:
+                source = Path(__file__).resolve().parents[1] / 'ports/code-oss-1.88.1/ssh-agents' / member
+                require(archive.read(agent + member) == source.read_bytes(), 'Incorrect agent file ' + member)
+            check_script('ssh-agents/extension.cjs', archive.read(agent + 'extension.cjs'))
+        if int(version) >= 57:
+            from bb10_preview import PRE, digest
+            preview = archive.read(root + str(PRE)).decode()
+            require(digest(preview) in preview and 'const retryWorkerVersion =' in preview and
+                    'const finishPlaceholder =' in preview, 'Missing preview recovery or stale script digest')
+            require(b'"window.dialogStyle":{type:"string",enum:["native","custom"],default:"custom"' in js,
+                    'Host verification needs in-editor dialogs')
         if int(version) >= 55:
+            if int(version) >= 59:
+                require(b'BB10 GPU flush delayed, waiting for ordered reply' in engine and
+                        b'BB10 GPU flush timed out, closing stalled channel' not in engine,
+                        'Expected GPU fence recovery without forced channel closure')
+            else:
+                require(b'BB10 GPU flush timed out' in engine, 'Missing bounded GPU flush recovery')
+            require(b'--disable-features=CanvasFreeMemoryWhenHidden\0' in launcher,
+                    'Missing BB10 hidden canvas workaround')
             main = archive.read(root + 'out/vs/code/electron-main/main.js')
             check_script('electron-main/main.js', main)
             check_script(workbench, js)

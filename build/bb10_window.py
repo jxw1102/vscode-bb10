@@ -74,6 +74,15 @@ def adapt_window(app: Path):
                   'createInstance(y.AuxiliaryEditorPart,this)', 'return {activeGroup:this.addGroup(this.activeGroup,3)}')
     data = method(data, 'async restoreState(s){', '}get hasRestorableState(){',
                   's.auxiliary.length', 'await this.mainPart.whenReady')
+    # Recent renders a name button and a sibling path. Handle the bubbling
+    # click once on the row, including keyboard activation of the button.
+    data = replace_once(data,
+        'me.addEventListener("click",Ce=>{this.telemetryService.publicLog2("gettingStarted.ActionExecuted",{command:"openRecent"',
+        'Pe.style.cursor="pointer",Pe.style.minHeight="32px",Pe.style.lineHeight="32px",'
+        'Pe.addEventListener("click",Ce=>{this.telemetryService.publicLog2("gettingStarted.ActionExecuted",{command:"openRecent"')
+    data = replace_once(data,
+        'this.hostService.openWindow([Fe],{forceNewWindow:Ce.ctrlKey||Ce.metaKey,remoteAuthority:Le.remoteAuthority||null})',
+        'this.hostService.openWindow([Fe],{forceReuseWindow:true,remoteAuthority:Le.remoteAuthority||null})')
     data = split_labels(data)
     js.write_bytes(data)
     labels = js.with_suffix('.nls.js')

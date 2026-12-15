@@ -1,7 +1,9 @@
 const {app,BrowserWindow}=require('electron'),fs=require('fs'),assert=require('assert'),path=require('path')
-const root=__dirname+'/../out/code-oss-1.88.1-bb10-app/out/vs/'
-const src=fs.readFileSync(root+'base/parts/sandbox/electron-sandbox/preload.js','utf8')
-const main=fs.readFileSync(root+'code/electron-main/main.js','utf8')
+const {execFileSync}=require('node:child_process')
+const bar=process.argv[2]||path.resolve(__dirname,'../out/Code.bar')
+const read=file=>execFileSync('unzip',['-p',bar,'native/runtime/resources/app/out/vs/'+file],{encoding:'utf8',maxBuffer:32*1024*1024})
+const src=read('base/parts/sandbox/electron-sandbox/preload.js')
+const main=read('code/electron-main/main.js')
 const bridge=main.slice(main.indexOf('function installBlackBerryKeys'),main.indexOf("if(String(process.platform)==='qnx')installBlackBerryKeys"))
 const preload=path.resolve(__dirname,'../out/.check-input-preload.js')
 fs.writeFileSync(preload,'const {ipcRenderer:o,webFrame:t}=require("electron");'+src.slice(src.indexOf('// QNX workbench'),src.indexOf('function s(e)')).replace("String(process.platform) === 'qnx'",'true'))
@@ -50,12 +52,59 @@ app.whenReady().then(async()=>{
    assert.equal(process.env.BB10_PAD_MOUSE,String(mode))
    assert.equal(await js('document.querySelectorAll("button")[9].querySelector("svg").dataset.mode'),mode?'mouse':'keyboard')
  }
+ {
+   assert(src.includes("send('PadHold'"))
+   const press=async i=>{
+     for(const type of ['mouseDown','mouseUp'])wc.sendInputEvent({type,x:keys[i][0],y:keys[i][1],button:'left',clickCount:1})
+     await pause()
+   }
+   const state=async value=>{
+     assert.equal(process.env.BB10_PAD_HOLD,String(value))
+     assert.equal(await js('document.querySelectorAll("#bb10-keybar button")[13].getAttribute("aria-pressed")'),String(!!value))
+   }
+   assert.equal(await js('document.querySelectorAll("#bb10-keybar button")[13].querySelector("svg")!==null'),true)
+   await press(9)
+   wc.debugger.attach()
+   const tap=async()=>{
+     for(const type of ['touchStart','touchEnd'])await wc.debugger.sendCommand('Input.dispatchTouchEvent',{type,touchPoints:type==='touchStart'?[{x:keys[13][0],y:keys[13][1]}]:[]})
+     await pause()
+   }
+   await tap();await state(1)
+   // During a drag, a strip tap must not deliver mouse events at the
+   // strip's screen position. The release belongs at the pointer tip.
+   await js("window.drag=[];for(const k of ['mousedown','mouseup'])window.addEventListener(k,e=>drag.push([k,e.clientX,e.clientY]),true)")
+   wc.sendInputEvent({type:'mouseDown',x:100,y:100,button:'left',clickCount:1})
+   wc.sendInputEvent({type:'mouseMove',x:180,y:140,modifiers:['leftButtonDown']})
+   await tap();await state(0)
+   wc.sendInputEvent({type:'mouseUp',x:180,y:140,button:'left',clickCount:1})
+   await pause()
+   assert.deepEqual(await js('window.drag'),[['mousedown',100,100],['mouseup',180,140]])
+   wc.debugger.detach()
+   await press(13);await state(1)
+   await press(9);await state(0)
+   await press(9);await press(13);await state(1)
+   await js("window.dispatchEvent(new Event('blur'))");await pause();await state(0)
+   await press(9)
+   console.log('Passed drag strip touch press, release, mode exit and blur')
+ }
  const before=await js('document.getElementById("bb10-keybar").offsetHeight')
  for(const height of [72,265,0]){
    app.emit('bb10-keyboard-height',height)
-   await pause()
+   await new Promise(resolve=>setTimeout(resolve,height ? 200 : 360))
    assert.equal(await js('document.getElementById("bb10-keybar").offsetHeight'),before+height)
  }
+ // Simulate the final BPS size arriving before the opening animation.
+ await js(`window.motion=[];window.addEventListener('resize',()=>motion.push(document.getElementById('bb10-keybar').offsetHeight))`)
+ for (const height of [72,0,8,24,51,70,72]) {
+   app.emit('bb10-keyboard-height',height)
+   await new Promise(resolve=>setTimeout(resolve,35))
+ }
+ await pause()
+ assert.deepEqual(await js('motion'),[before+72])
+ app.emit('bb10-keyboard-height',35)
+ await pause()
+ assert.deepEqual(await js('motion'),[before+72,before+35])
+ console.log('Passed single resize during keyboard reveal and settled shrink')
  // BB10 sends physical keyboard height only when its bounds change. Code
  // zoom and a renderer reload must not require another keyboard notification.
  app.emit('bb10-keyboard-height',180)
@@ -88,7 +137,7 @@ app.whenReady().then(async()=>{
  await pause()
  assert.equal((await layout()).clearance,180)
  app.emit('bb10-keyboard-height',0)
- await pause()
+ await new Promise(resolve=>setTimeout(resolve,360))
  assert.equal((await layout()).clearance,0)
  await js('window.log=[];window.onwheel=e=>log.push(["wheel",e.deltaY]);window.onclick=e=>log.push(["click",e.target.className]);true')
  wc.debugger.attach()
@@ -105,4 +154,4 @@ app.whenReady().then(async()=>{
  for(const sign of [-1,1])assert(log.some(e=>e[0]==='wheel'&&sign*e[1]>0))
  app.exit(0)
 }).catch(e=>{console.error(e);app.exit(1)})
-setTimeout(()=>app.exit(2),15000)
+setTimeout(()=>app.exit(2),25000)

@@ -35,6 +35,7 @@ def main():
     parser.add_argument("--description")
     parser.add_argument("--manifest-description", help="Short BB10 Application-Description (255 characters max)")
     parser.add_argument("--permission", action="append", default=[])
+    parser.add_argument("--orientation", choices=("auto", "portrait", "landscape"), default="auto")
     parser.add_argument("--build-id", type=int, default=1)
     args = parser.parse_args()
     if args.manifest_description is not None and (
@@ -67,7 +68,9 @@ def main():
 
     window = ET.SubElement(descriptor, "initialWindow")
     ET.SubElement(window, "systemChrome").text = "none"
-    ET.SubElement(window, "autoOrients").text = "true"
+    ET.SubElement(window, "autoOrients").text = "true" if args.orientation == "auto" else "false"
+    if args.orientation != "auto":
+        ET.SubElement(window, "aspectRatio").text = args.orientation
     ET.SubElement(descriptor, "permission", system="true").text = "run_native"
     for permission in args.permission:
         ET.SubElement(descriptor, "permission").text = permission
@@ -75,6 +78,12 @@ def main():
     if (stage / "icon.png").is_file():
         icon = ET.SubElement(descriptor, "icon")
         ET.SubElement(icon, "image").text = "icon.png"
+
+    splashes = sorted(stage.glob("splash-*x*.png"))
+    if splashes:
+        screens = ET.SubElement(descriptor, "splashScreens")
+        for splash in splashes:
+            ET.SubElement(screens, "image").text = splash.name
 
     protocol_file = stage / "runtime" / "protocol-scheme"
     target_file = stage / "runtime" / "protocol-target"
@@ -127,6 +136,8 @@ def main():
         )
         with zipfile.ZipFile(job / "application.bar") as package:
             manifest = package.read("META-INF/MANIFEST.MF").decode("utf-8")
+            if f"Entry-Point-Orientation: {args.orientation}" not in manifest.splitlines():
+                raise RuntimeError(f"The packager did not declare {args.orientation} orientation.")
             if "Package-Architecture: armle-v7" not in manifest.splitlines():
                 raise RuntimeError("The packager did not declare an ARMv7 application.")
             if args.manifest_description:

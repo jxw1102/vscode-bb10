@@ -20,4 +20,5 @@ if [[ ! -e "$dest" ]]; then
     trap - EXIT
 fi
 [[ "$("$dest/bin/code-server-oss" --version)" == "$expected" ]]
+python3 build/bb10_performance.py --git-only "$dest"
 echo "Verified $dest"
